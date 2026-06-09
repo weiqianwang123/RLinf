@@ -40,6 +40,9 @@ os_env_vars:
   MAX_ENV_STEPS: "80"
   OUTPUT_FPS: "10"
   OUT_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_p0_policy_rollout_100step
+  SAVE_PREDICTION_VIDEOS: "1"
+  PREDICTION_VIDEO_EVERY: "1"
+  PREDICTION_VIDEO_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_p0_policy_rollout_100step/prediction_videos
   WANDB_MODE: offline
   HF_HUB_OFFLINE: "1"
   DREAMZERO_DISABLE_TORCH_COMPILE: "1"
@@ -139,6 +142,9 @@ tasks:
         echo "NUM_CONTEXT_FRAMES=$NUM_CONTEXT_FRAMES"
         echo "NUM_INFERENCE_STEPS=$NUM_INFERENCE_STEPS"
         echo "OUT_DIR=$OUT_DIR"
+        echo "SAVE_PREDICTION_VIDEOS=$SAVE_PREDICTION_VIDEOS"
+        echo "PREDICTION_VIDEO_EVERY=$PREDICTION_VIDEO_EVERY"
+        echo "PREDICTION_VIDEO_DIR=$PREDICTION_VIDEO_DIR"
 
         require_dir "$RLINF_ROOT/rlinf" RLINF_ROOT
         require_dir "$DREAMZERO_ROOT/groot" "bundled DreamZero groot"
@@ -191,7 +197,7 @@ tasks:
         require_file "$MODEL_WEIGHTS_PATH" MODEL_WEIGHTS_PATH
         echo "Using MODEL_WEIGHTS_PATH=$MODEL_WEIGHTS_PATH"
 
-        mkdir -p "$PIP_CACHE_DIR" "$OUT_DIR" "$MPLCONFIGDIR"
+        mkdir -p "$PIP_CACHE_DIR" "$OUT_DIR" "$PREDICTION_VIDEO_DIR" "$MPLCONFIGDIR"
         export PYTHONPATH="$RLINF_ROOT:$DREAMZERO_ROOT:$KINDER_ROOT/src:${PYTHONPATH:-}"
 
         python --version

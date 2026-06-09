@@ -302,6 +302,8 @@ class DreamZeroPolicy(VLA, BasePolicy):
             "prev_values": torch.zeros((flat.shape[0], 1), dtype=torch.float32),
             "forward_inputs": forward_inputs,
         }
+        if kwargs.get("return_video_pred", False) and "video_pred" in model_pred:
+            result["video_pred"] = model_pred["video_pred"].detach()
         return actions, result
 
     def forward(self, forward_type=ForwardType.DEFAULT, **kwargs):

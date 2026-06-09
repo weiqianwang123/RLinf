@@ -83,6 +83,40 @@ def _save_video(path: Path, frames: list[np.ndarray], fps: int) -> None:
     imageio.mimsave(str(path), frames, fps=fps, codec="libx264")
 
 
+def _env_truthy(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _decode_video_prediction(
+    model: torch.nn.Module,
+    video_pred: torch.Tensor,
+) -> list[np.ndarray]:
+    from einops import rearrange
+
+    action_head = getattr(model, "action_head", None)
+    if action_head is None or not hasattr(action_head, "vae"):
+        raise RuntimeError("DreamZero policy has no action_head.vae for video decode")
+    with torch.no_grad():
+        frames = action_head.vae.decode(
+            video_pred,
+            tiled=action_head.tiled,
+            tile_size=(action_head.tile_size_height, action_head.tile_size_width),
+            tile_stride=(action_head.tile_stride_height, action_head.tile_stride_width),
+        )
+    frames = rearrange(frames, "b c t h w -> b t h w c")[0]
+    frames = (
+        ((frames.float() + 1) * 127.5)
+        .clip(0, 255)
+        .cpu()
+        .numpy()
+        .astype(np.uint8)
+    )
+    return list(frames)
+
+
 def _load_safetensors_dir(path: Path) -> dict[str, torch.Tensor]:
     from safetensors.torch import load_file
 
@@ -278,6 +312,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-inference-steps", type=int, default=int(os.getenv("NUM_INFERENCE_STEPS", "4")))
     parser.add_argument("--max-env-steps", type=int, default=int(os.getenv("MAX_ENV_STEPS", "80")))
     parser.add_argument("--fps", type=int, default=int(os.getenv("OUTPUT_FPS", "10")))
+    parser.add_argument("--save-prediction-videos", action="store_true", default=_env_truthy("SAVE_PREDICTION_VIDEOS"))
+    parser.add_argument("--prediction-video-dir", default=os.getenv("PREDICTION_VIDEO_DIR", ""))
+    parser.add_argument("--prediction-video-every", type=int, default=int(os.getenv("PREDICTION_VIDEO_EVERY", "1")))
     return parser.parse_args()
 
 
@@ -335,8 +372,19 @@ def main() -> None:
 
     model = _make_policy(args)
     env = kinder.make(env_id, render_mode="rgb_array", allow_state_access=True)
+    env_slug = env_id.replace("/", "_").replace("-", "_")
+    prediction_video_dir = (
+        Path(args.prediction_video_dir).expanduser()
+        if args.prediction_video_dir
+        else out_dir / "prediction_videos"
+    )
+    prediction_video_paths: list[str] = []
+    if args.save_prediction_videos:
+        prediction_video_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Saving per-step prediction videos to: {prediction_video_dir}", flush=True)
     frames: list[np.ndarray] = []
     rewards: list[float] = []
+    raw_actions: list[list[float]] = []
     actions: list[list[float]] = []
     terminated = False
     truncated = False
@@ -358,19 +406,49 @@ def main() -> None:
             if hasattr(model, "action_head"):
                 model.action_head.language = None
                 model.action_head.current_start_frame = 0
-            pred_actions, _ = model.predict_action_batch(env_obs, mode="eval")
-            action = np.asarray(pred_actions[0, 0], dtype=np.float32)
+            pred_actions, result = model.predict_action_batch(
+                env_obs,
+                mode="eval",
+                return_video_pred=args.save_prediction_videos,
+            )
+            if (
+                args.save_prediction_videos
+                and args.prediction_video_every > 0
+                and step % args.prediction_video_every == 0
+            ):
+                video_pred = result.get("video_pred")
+                if video_pred is None:
+                    print(
+                        f"step={step:03d} has no video_pred in policy result",
+                        flush=True,
+                    )
+                else:
+                    prediction_path = (
+                        prediction_video_dir
+                        / f"{env_slug}_seed{int(demo['seed'])}_step_{step:03d}_pred.mp4"
+                    )
+                    pred_frames = _decode_video_prediction(model, video_pred)
+                    _save_video(prediction_path, pred_frames, fps=args.fps)
+                    prediction_video_paths.append(str(prediction_path))
+                    print(f"Saved step prediction video: {prediction_path}", flush=True)
+            raw_action = np.asarray(pred_actions[0, 0], dtype=np.float32)
+            action = raw_action.copy()
             if hasattr(env, "action_space") and hasattr(env.action_space, "low"):
                 action = np.clip(action, env.action_space.low, env.action_space.high)
             _, reward, terminated, truncated, _ = env.step(action)
             total_reward += float(reward)
             rewards.append(float(reward))
+            raw_actions.append(raw_action.astype(float).tolist())
             actions.append(action.astype(float).tolist())
             frame = _resize_frame(env.render(), args.image_height, args.image_width)
             frames.append(frame)
+            raw_suffix = ""
+            if not np.allclose(raw_action, action):
+                raw_suffix = f" raw_action={raw_action.tolist()}"
             print(
                 f"step={step:03d} reward={float(reward):.4f} "
-                f"done={terminated or truncated} action={action.tolist()}",
+                f"done={terminated or truncated} action={action.tolist()}"
+                f"{raw_suffix}",
                 flush=True,
             )
             if terminated or truncated:
@@ -378,7 +456,6 @@ def main() -> None:
     finally:
         env.close()
 
-    env_slug = env_id.replace("/", "_").replace("-", "_")
     out_dir.mkdir(parents=True, exist_ok=True)
     video_path = out_dir / f"{env_slug}_seed{int(demo['seed'])}_policy_rollout.mp4"
     manifest_path = out_dir / f"{env_slug}_seed{int(demo['seed'])}_policy_rollout_manifest.json"
@@ -396,11 +473,26 @@ def main() -> None:
         "truncated": bool(truncated),
         "total_reward": total_reward,
         "rewards": rewards,
+        "raw_actions": raw_actions,
         "actions": actions,
+        "action_space_low": (
+            env.action_space.low.astype(float).tolist()
+            if hasattr(env, "action_space") and hasattr(env.action_space, "low")
+            else None
+        ),
+        "action_space_high": (
+            env.action_space.high.astype(float).tolist()
+            if hasattr(env, "action_space") and hasattr(env.action_space, "high")
+            else None
+        ),
         "image_height": args.image_height,
         "image_width": args.image_width,
         "num_context_frames": args.num_frames,
         "num_inference_steps": args.num_inference_steps,
+        "save_prediction_videos": bool(args.save_prediction_videos),
+        "prediction_video_every": int(args.prediction_video_every),
+        "prediction_video_dir": str(prediction_video_dir),
+        "prediction_videos": prediction_video_paths,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Saved policy rollout video: {video_path}", flush=True)
