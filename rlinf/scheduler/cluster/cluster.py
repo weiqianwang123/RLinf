@@ -256,6 +256,7 @@ class Cluster:
             ray.remote(manager_cls)
             .options(
                 name=manager_cls.MANAGER_NAME,
+                num_cpus=0,
                 runtime_env=combined_runtime_env,
                 scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
                     node_id=manager_node.ray_id,

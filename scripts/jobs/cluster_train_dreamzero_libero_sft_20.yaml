@@ -28,6 +28,8 @@ os_env_vars:
   RLINF_TARGET_VIDEO_HEIGHT: "160"
   RLINF_TARGET_VIDEO_WIDTH: "320"
   RLINF_VIDEO_BACKEND: pyav
+  NO_ALBUMENTATIONS_UPDATE: "1"
+  HYDRA_FULL_ERROR: "1"
   RLINF_EXPERIMENT_NAME: rlinf_dreamzero_libero_sft_20step_smoke
   RLINF_OUTPUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_libero_sft_20step_smoke
   RLINF_LOGGER_BACKENDS: '[tensorboard]'
@@ -118,6 +120,7 @@ tasks:
         require_file "$RLINF_ROOT/examples/sft/config/libero_sft_dreamzero_5b.yaml" "RLinf Libero DreamZero config"
         require_dir "$DREAMZERO_PATH/groot" "bundled DreamZero groot"
         require_file "$DREAMZERO_PATH/pyproject.toml" "bundled DreamZero pyproject"
+        require_file "$DREAMZERO_PATH/configs/rlinf/libero_sft_dreamzero_5b.yaml" "bundled DreamZero RLinf Libero config"
         if [ -d "$DREAMZERO_PATH/third_party/RLinf" ]; then
           echo "ERROR: bundled DreamZero must not contain nested third_party/RLinf" >&2
           exit 1
@@ -142,8 +145,13 @@ tasks:
 
         python --version
         nvidia-smi || true
-        bash requirements/install.sh embodied --model dreamzero --no-root --install-rlinf --no-flash-attn
-        source .venv/bin/activate
+        echo "Reusing the existing DreamZero cluster runtime environment"
+        python -m pip install -U pip
+        python -m pip install -e "$DREAMZERO_PATH" --no-deps
+        python -m pip install -r "$DREAMZERO_PATH/requirements-cluster-runtime.txt"
+        python "$DREAMZERO_PATH/scripts/cluster/verify_cluster_runtime.py"
+        python -m pip install -e "$RLINF_ROOT" --no-deps
+        python -m pip install -r "$DREAMZERO_PATH/requirements-rlinf-dreamzero-runtime.txt"
         python -m pip install --no-index --no-deps --find-links "$FLASH_ATTN_WHEELHOUSE" flash-attn
 
         export EMBODIED_PATH="$RLINF_ROOT/examples/sft"
@@ -161,33 +169,12 @@ tasks:
           echo "Using existing DreamZero Libero metadata: $DREAMZERO_METADATA_JSON"
         fi
 
-        python - "$DREAMZERO_METADATA_JSON" <<'"'"'PY'"'"'
-import json
-import sys
-from pathlib import Path
+        python -c "import json, sys; from pathlib import Path; p=Path(sys.argv[1]); m=json.loads(p.read_text()); (\"libero_sim\" in m) or (_ for _ in ()).throw(SystemExit(\"ERROR: libero_sim missing from %s; keys=%s\" % (p, list(m)))); print(\"DreamZero Libero metadata OK\")" "$DREAMZERO_METADATA_JSON"
 
-metadata_path = Path(sys.argv[1])
-metadata = json.loads(metadata_path.read_text())
-if "libero_sim" not in metadata:
-    raise SystemExit(f"ERROR: libero_sim missing from {metadata_path}; keys={list(metadata)}")
-print("DreamZero Libero metadata OK")
-PY
-
-        python - <<'"'"'PY'"'"'
-import importlib
-
-for module in (
-    "rlinf",
-    "groot",
-    "rlinf.data.datasets.dreamzero.data_transforms.libero_sim",
-    "rlinf.models.embodiment.dreamzero",
-):
-    importlib.import_module(module)
-print("RLinf DreamZero runtime imports OK")
-PY
+        python -c "import importlib; modules=(\"rlinf\", \"groot\", \"rlinf.data.datasets.dreamzero.data_transforms.libero_sim\", \"rlinf.models.embodiment.dreamzero\"); [importlib.import_module(m) for m in modules]; print(\"RLinf DreamZero runtime imports OK\")"
 
         python examples/sft/train_vla_sft.py \
-          --config-path examples/sft/config \
+          --config-path "$DREAMZERO_PATH/configs/rlinf" \
           --config-name "$RLINF_CONFIG_NAME" \
           runner.logger.log_path="$RLINF_OUTPUT_ROOT" \
           runner.logger.project_name="$RLINF_WANDB_PROJECT" \
@@ -199,7 +186,7 @@ PY
           data.train_data_paths="$LIBERO_DATA_ROOT" \
           data.num_workers="$RLINF_DATALOADER_NUM_WORKERS" \
           data.prefetch_factor="$RLINF_PREFETCH_FACTOR" \
-          data.video_backend="$RLINF_VIDEO_BACKEND" \
+          ++data.video_backend="$RLINF_VIDEO_BACKEND" \
           actor.micro_batch_size="$PER_DEVICE_BS" \
           actor.global_batch_size="$GLOBAL_BATCH_SIZE" \
           actor.model.tokenizer_path="$TOKENIZER_DIR" \

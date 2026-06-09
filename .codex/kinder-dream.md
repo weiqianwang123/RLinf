@@ -1,0 +1,305 @@
+# Kinder Motion2D DreamZero Notes
+
+Last updated: 2026-06-09
+
+## Scope
+
+First implementation target is KinDER `Motion2D` only. Do not mix in other
+KinDER domains yet.
+
+Training data can use these three Motion2D variants together:
+
+```text
+kinder/Motion2D-p0-v0
+kinder/Motion2D-p1-v0
+kinder/Motion2D-p2-v0
+```
+
+Common model-facing representation for all three:
+
+```text
+Action dim: 5   # encode every action dimension from demonstrations
+State dim: 9    # robot-only state, object state is not fed to the state encoder
+Render shape: (750, 750, 3)
+```
+
+The full KinDER state dimension changes with the passage count:
+
+```text
+Motion2D-pN full_state_dim = 19 + 20 * N
+```
+
+Because p0/p1/p2 have different object counts, the DreamZero transform should
+extract only the robot slice `full_state[:9]`. This gives a fixed state input
+for all p0/p1/p2 episodes and avoids encoding target/obstacle/object state.
+
+## Source Paths
+
+KinDER source:
+
+```text
+/home/robin_wang/kindergarden
+/home/robin_wang/kindergarden/src/kinder
+```
+
+Raw demonstrations:
+
+```text
+/home/robin_wang/kindergarden/demos/Motion2D-p0/<seed>/<timestamp>.p
+/home/robin_wang/kindergarden/demos/Motion2D-p1/<seed>/<timestamp>.p
+/home/robin_wang/kindergarden/demos/Motion2D-p2/<seed>/<timestamp>.p
+```
+
+Useful runtime env vars:
+
+```bash
+export KINDERGARDEN_HOME=/home/robin_wang/kindergarden
+export MPLCONFIGDIR=/tmp/matplotlib
+export PYTHONDONTWRITEBYTECODE=1
+```
+
+## Environment Usage
+
+Direct KinDER usage:
+
+```python
+import kinder
+
+kinder.register_all_environments()
+env = kinder.make(
+    "kinder/Motion2D-p2-v0",
+    render_mode="rgb_array",
+    allow_state_access=True,
+)
+
+obs, info = env.reset(seed=0)
+frame = env.render()
+full_state = env.unwrapped.get_state()
+robot_state = full_state[:9]
+action = env.action_space.sample()
+next_obs, reward, terminated, truncated, info = env.step(action)
+env.close()
+```
+
+Use the demo's own `env_id` when replaying, so p0/p1/p2 episodes are converted
+with the matching environment:
+
+```python
+env = kinder.make(demo["env_id"], render_mode="rgb_array", allow_state_access=True)
+```
+
+## Motion2D Action Space
+
+Action is the 5D continuous CRV robot action:
+
+```text
+[dx, dy, dtheta, darm, vac]
+```
+
+Bounds:
+
+```text
+dx      [-0.05, 0.05]
+dy      [-0.05, 0.05]
+dtheta  [-0.19634955, 0.19634955]  # +/- pi/16
+darm    [-0.1, 0.1]
+vac     [0.0, 1.0]
+```
+
+Semantics:
+
+- `dx`, `dy`, `dtheta`, and `darm` are relative increments.
+- `vac` is absolute, not a delta.
+- Encode all five dimensions from the demonstration actions. Do not drop,
+  overwrite, or hard-code `darm`/`vac`, because demonstrations may contain
+  meaningful values in every dimension.
+- In DreamZero, the real action dim is 5 and `action_mask` should mark all 5
+  dims as valid.
+
+## Robot State
+
+The full Motion2D state starts with a 9D robot slice:
+
+```text
+full_state[0:9] = [
+    x,
+    y,
+    theta,
+    base_radius,
+    arm_joint,
+    arm_length,
+    vacuum,
+    gripper_height,
+    gripper_width,
+]
+```
+
+The object portion starts at index 9 and includes target/obstacle/object
+features. DreamZero's state encoder should not consume that object portion for
+the first Motion2D implementation.
+
+Recommended conversion behavior:
+
+```text
+state = full_state[:9].astype(float32)
+```
+
+If preserving the full state is useful for debugging, store it under a separate
+non-model key and keep it out of the DreamZero modality config.
+
+## Demo Format And Alignment
+
+Load raw KinDER demos with:
+
+```python
+from pathlib import Path
+from kinder.utils import load_demo
+
+demo = load_demo(Path(".../Motion2D-p2/38/1763423944.p"))
+```
+
+Required fields:
+
+```text
+env_id
+timestamp
+seed
+observations
+actions
+rewards
+terminated
+truncated
+```
+
+Alignment:
+
+```text
+observations length = actions length + 1
+actions[i] maps frame/state[i] -> frame/state[i + 1]
+```
+
+For DreamZero preprocessing, replay each demo instead of trusting any stored
+frames:
+
+```python
+demo = load_demo(path)
+env = kinder.make(demo["env_id"], render_mode="rgb_array", allow_state_access=True)
+obs, _ = env.reset(seed=demo["seed"])
+
+frames = []
+robot_states = []
+actions = []
+
+for action in demo["actions"]:
+    frames.append(env.render())
+    robot_states.append(env.unwrapped.get_state()[:9])
+    actions.append(action)
+    obs, reward, terminated, truncated, info = env.step(action)
+```
+
+This writes one training row per action, with `frame[i]` and `robot_state[i]`
+aligned to `action[i]`.
+
+## Available Raw Data
+
+Raw KinDER demos currently found locally:
+
+```text
+Motion2D-p0: 111 demos
+Motion2D-p1: 64 demos
+Motion2D-p2: 113 demos
+```
+
+Use p0/p1/p2 together for the first Motion2D SFT dataset. Other Motion2D
+variants can be revisited later.
+
+## DreamZero/RLinf Integration Plan
+
+Preferred first path:
+
+1. Add a Kinder Motion2D-to-LeRobot conversion script.
+2. Replay raw `Motion2D-p0`, `Motion2D-p1`, and `Motion2D-p2` demos.
+3. Render frames, extract `robot_state = full_state[:9]`, and keep every 5D
+   action exactly as provided by the demo.
+4. Write one local LeRobot dataset containing p0/p1/p2 episodes.
+5. Add a `kinder_motion2d` DreamZero embodiment transform.
+6. Add a `kinder_motion2d` metadata preset.
+7. Add an SFT config and one 20-step smoke job.
+
+Suggested LeRobot feature schema:
+
+```text
+image    uint8 image, shape [H, W, 3]
+state    float32, shape [9]
+actions  float32, shape [5]
+task     string
+env_id   string, optional but useful for p0/p1/p2 inspection
+```
+
+Suggested task text:
+
+```text
+Move the robot into the target region while avoiding obstacles.
+```
+
+For DreamZero transform keys, use the same simple state/action convention as
+LIBERO:
+
+```text
+video.image
+state.state
+action.actions
+annotation.task
+```
+
+Since Motion2D has one rendered view, `concat_multiview_video` can return the
+single view unchanged.
+
+## DreamZero Config Notes
+
+Set these explicitly for Kinder Motion2D:
+
+```yaml
+actor:
+  model:
+    embodiment_tag: kinder_motion2d
+    action_dim: 32
+    max_action_dim: 32
+    max_state_dim: 64
+    action_horizon: 16
+    num_action_per_block: 16
+    target_video_height: 160
+    target_video_width: 320
+```
+
+`action_dim=32` is DreamZero padded action width. The real Kinder action dim is
+5, and `action_mask` should mark all 5 dims as valid.
+
+`max_state_dim=64` can stay as the padded DreamZero width, but the real
+model-facing Kinder state dim is 9. The `state_mask` should mark only the 9
+robot dims as valid.
+
+Keep `target_video_height` and `target_video_width` explicit. The model config
+default still contains `176x320`; do not rely on defaults.
+
+## Open Implementation Checks
+
+- Pick a `kinder_motion2d` embodiment projector id less than DreamZero
+  `max_num_embodiments`.
+- Ensure the id is consistent in:
+  - `EmbodimentTag`
+  - `_EMBODIMENT_REGISTRY`
+  - `DEFAULT_TAG_MAPPING`
+  - dataset metadata
+  - config overrides
+- Verify whether the action head's `action_loss_embodiment_ids` needs the
+  Kinder id added for action loss logging/training behavior.
+- Put converted LeRobot data on a NAS path visible from cluster before running
+  cluster jobs.
+- Add a smoke test that loads one batch through `build_dreamzero_sft_dataloader`
+  and checks:
+  - video shape after transform
+  - state mask has 9 true dims
+  - action mask has 5 true dims
+  - all 5 action dimensions are preserved and normalized into `[-1, 1]`
+  - target video size is `160x320`

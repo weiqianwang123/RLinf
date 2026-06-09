@@ -293,11 +293,19 @@ class NodeProbe:
         self._cluster_cfg = cluster_cfg
 
         node_infos = Cluster.get_alive_nodes()
+        if cluster_num_nodes == 1:
+            current_node_id = ray.get_runtime_context().get_node_id()
+            node_infos = [
+                node_info
+                for node_info in node_infos
+                if node_info["NodeID"] == current_node_id
+            ]
         num_nodes = len(node_infos)
         for node_info in node_infos:
             node_ray_id = node_info["NodeID"]
             try:
                 probe = _RemoteNodeProbe.options(
+                    num_cpus=0,
                     scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
                         node_id=node_ray_id, soft=False
                     ),
