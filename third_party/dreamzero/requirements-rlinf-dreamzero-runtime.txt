@@ -1,0 +1,20 @@
+# Extra runtime packages for vendored RLinf DreamZero SFT.
+# Install this after requirements-cluster-runtime.txt and after
+# `pip install -e third_party/RLinf --no-deps`.
+#
+# Keep this file local instead of including RLinf's upstream
+# requirements/embodied/models/dreamzero.txt directly. That upstream file pins
+# torchcodec==0.2, while lerobot==0.3.3 requires torchcodec>=0.2.1,<0.6.0.
+numpy==1.26.4
+tianshou==0.5.1
+albumentations==1.4.18
+ftfy==6.3.1
+diffusers==0.37.1
+huggingface_hub==0.34.2
+peft==0.17.0
+lerobot==0.3.3
+torchcodec>=0.2.1,<0.6.0
+torchdata
+sortedcontainers
+swanlab>=0.6.11
+nvitop

@@ -5,6 +5,7 @@ __pycache__
 *.npy
 *.txt
 !requirements/**
+!third_party/dreamzero/requirements*.txt
 !docs/*
 *.DS_Store
 *.out

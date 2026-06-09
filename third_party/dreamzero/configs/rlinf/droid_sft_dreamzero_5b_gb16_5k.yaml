@@ -1,0 +1,109 @@
+defaults:
+  - training_backend/fsdp@actor.fsdp_config
+  - model/dreamzero_5b@actor.model
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:RLINF_ROOT}/examples/sft/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: all
+
+runner:
+  task_type: sft
+  logger:
+    log_path: ${oc.env:RLINF_OUTPUT_ROOT}
+    project_name: dreamzero
+    experiment_name: ${oc.env:RLINF_EXPERIMENT_NAME}
+    logger_backends: ["tensorboard"]
+
+  max_epochs: -1
+  max_steps: 5000
+  val_check_interval: -1
+  save_interval: 5000
+  log_interval: 20
+  resume_dir: null
+
+data:
+  train_data_paths: ${oc.env:DROID_DATA_ROOT}
+  lazy_load: true
+  num_workers: 4
+  prefetch_factor: 8
+  video_tolerance_s: 0.1
+  parquet_cache_size: 512
+  sampling_mode: multi_anchor
+  video_backend: pyav
+
+actor:
+  group_name: ActorGroup
+  training_backend: fsdp
+  micro_batch_size: 1
+  global_batch_size: 16
+  seed: 42
+  enable_offload: false
+
+  model:
+    model_type: dreamzero
+    precision: bf16
+    model_path: null
+    tokenizer_path: ${oc.env:TOKENIZER_DIR}
+    diffusion_model_pretrained_path: ${oc.env:WAN22_CKPT_DIR}
+    image_encoder_pretrained_path: ${oc.env:IMAGE_ENCODER_PATH}
+    text_encoder_pretrained_path: ${oc.env:WAN22_TEXT_ENCODER_PATH}
+    vae_pretrained_path: ${oc.env:WAN22_VAE_PATH}
+    metadata_json_path: ${oc.env:DREAMZERO_METADATA_JSON}
+    max_seq_len: 512
+    action_horizon: 24
+    state_horizon: 1
+    num_action_per_block: 24
+    target_video_height: 176
+    target_video_width: 320
+    max_action_dim: 32
+    max_state_dim: 64
+    is_lora: false
+    embodiment_tag: oxe_droid
+    relative_action: true
+    relative_action_per_horizon: false
+    relative_action_keys:
+      - joint_position
+    load_to_device: false
+
+  optim:
+    lr: 1.0e-5
+    adam_beta1: 0.95
+    adam_beta2: 0.999
+    adam_eps: 1.0e-08
+    weight_decay: 1.0e-5
+    clip_grad: 1.0
+    lr_scheduler: cosine
+    lr_warmup_steps: -1
+    lr_warmup_steps_ratio: 0.05
+    total_training_steps: ${runner.max_steps}
+
+  fsdp_config:
+    strategy: fsdp2
+    sharding_strategy: full_shard
+    use_orig_params: true
+    gradient_checkpointing: true
+    gradient_checkpointing_use_reentrant: true
+    cpu_offload: false
+    limit_all_gathers: true
+    forward_prefetch: false
+    backward_prefetch: null
+    reshard_after_forward: true
+    save_full_model_weights: true
+    grad_scaler:
+      enabled: false
+    mixed_precision:
+      param_dtype: bf16
+      reduce_dtype: bf16
+      buffer_dtype: bf16
+    amp_autocast:
+      enabled: false
+      precision: bf16
