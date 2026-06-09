@@ -344,6 +344,21 @@ def _prepare_videos(head, images: torch.Tensor) -> torch.Tensor:
     return videos.to(dtype=torch.bfloat16)
 
 
+def _align_dit_step_mask(head, num_timesteps: int) -> None:
+    if getattr(head, "dynamic_cache_schedule", False):
+        return
+    mask = getattr(head, "dit_step_mask", None)
+    if mask is not None and len(mask) == num_timesteps:
+        return
+    old_len = len(mask) if mask is not None else 0
+    head.dit_step_mask = [True] * int(num_timesteps)
+    print(
+        "Adjusted Wan2.2 DiT step mask for video-only smoke: "
+        f"{old_len} -> {num_timesteps} all-run steps",
+        flush=True,
+    )
+
+
 @torch.no_grad()
 def _wan22_video_only_step(
     head,
@@ -516,6 +531,7 @@ def _wan22_video_only_step(
         device=noise_obs.device,
         shift=head.sigma_shift,
     )
+    _align_dit_step_mask(head, len(sample_scheduler.timesteps))
 
     prev_predictions = []
     head.skip_countdown = 0

@@ -255,6 +255,74 @@ annotation.task
 Since Motion2D has one rendered view, `concat_multiview_video` can return the
 single view unchanged.
 
+## Motion2D 10-Episode Conversion Smoke
+
+Converter script:
+
+```bash
+MPLCONFIGDIR=/tmp/matplotlib \
+/home/robin_wang/miniforge3/envs/swm-kinder/bin/python \
+  toolkits/lerobot/convert_kinder_motion2d_to_lerobot.py \
+  --kinder-root /home/robin_wang/kindergarden \
+  --demo-root /home/robin_wang/kindergarden/demos \
+  --output-root /home/robin_wang/dream-zero/data/kinder_motion2d_10eps \
+  --passages 0 1 2 \
+  --max-episodes 10 \
+  --image-height 160 \
+  --image-width 320 \
+  --fps 20 \
+  --overwrite
+```
+
+Output dataset:
+
+```text
+/home/robin_wang/dream-zero/data/kinder_motion2d_10eps
+```
+
+The conversion is intentionally local first. After validation, sync the dataset
+to the cluster NAS:
+
+```bash
+rsync -a -e 'ssh -p 32032' \
+  /home/robin_wang/dream-zero/data/kinder_motion2d_10eps/ \
+  root@172.20.0.26:/data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_10eps/
+```
+
+Local smoke result:
+
+```text
+episodes: 10
+frames: 670
+state shape: [670, 9]
+action shape: [670, 5]
+image shape: [160, 320, 3]
+```
+
+The converter writes LeRobot v2 image-in-parquet data, so the first loading
+test does not depend on mp4 decoding. Important files:
+
+```text
+meta/info.json
+meta/modality.json
+meta/stats.json
+meta/episodes.jsonl
+meta/tasks.jsonl
+meta/conversion.jsonl
+metadata.json
+data/chunk-000/episode_000000.parquet
+```
+
+`metadata.json` contains the DreamZero embodiment entry `kinder_motion2d`.
+`meta/modality.json` maps:
+
+```text
+image -> video.image
+state -> state.state
+actions -> action.actions
+task -> annotation.task
+```
+
 ## DreamZero Config Notes
 
 Set these explicitly for Kinder Motion2D:
@@ -318,6 +386,11 @@ Current smoke defaults:
 NUM_INFERENCE_STEPS=20
 CFG_SCALE=3.0
 ```
+
+DreamZero initializes a 16-entry `dit_step_mask` for its native 16-step schedule.
+The Motion2D base-video smoke script adjusts this mask to an all-run mask when
+`NUM_INFERENCE_STEPS` is not 16, so a 20-step smoke does not hit
+`IndexError: list index out of range` in `should_run_model`.
 
 Outputs are written under:
 
