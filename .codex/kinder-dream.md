@@ -312,6 +312,13 @@ text prompt:
 Move the robot into the target region while avoiding obstacles.
 ```
 
+Current smoke defaults:
+
+```text
+NUM_INFERENCE_STEPS=20
+CFG_SCALE=3.0
+```
+
 Outputs are written under:
 
 ```text
@@ -322,9 +329,16 @@ Expected files:
 
 ```text
 *_context_160x320.mp4
+*_context_vae_recon_160x320.mp4
 *_wan22_base_pred_160x320.mp4
 *_wan22_base_manifest.json
 ```
+
+Use `*_context_vae_recon_160x320.mp4` as the first diagnostic. If this file is
+clean but `*_wan22_base_pred_160x320.mp4` is noisy, the issue is in diffusion
+sampling or the DreamZero Wan wrapper path. If the VAE reconstruction is also
+corrupted, check frame normalization, temporal length, VAE weights, and
+`160x320` latent layout first.
 
 ## Open Implementation Checks
 

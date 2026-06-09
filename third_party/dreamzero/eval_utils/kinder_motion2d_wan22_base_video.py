@@ -609,6 +609,36 @@ def _decode_latents_to_frames(head, latents: torch.Tensor) -> np.ndarray:
     return ((frames.float() + 1) * 127.5).clip(0, 255).cpu().numpy().astype(np.uint8)
 
 
+def _make_vae_roundtrip_input(frames: np.ndarray) -> tuple[np.ndarray, int]:
+    if frames.shape[0] <= 0:
+        raise ValueError("VAE round-trip requires at least one frame")
+    vae_frames = np.concatenate([frames[:1], frames], axis=0)
+    while (vae_frames.shape[0] - 1) % 4 != 0:
+        vae_frames = np.concatenate([vae_frames, vae_frames[-1:]], axis=0)
+    return vae_frames, 1
+
+
+@torch.no_grad()
+def _reconstruct_frames_with_vae(head, frames: np.ndarray) -> np.ndarray:
+    vae_frames, drop_prefix = _make_vae_roundtrip_input(frames)
+    images = torch.from_numpy(vae_frames.astype(np.uint8, copy=False)).unsqueeze(0)
+    videos = _prepare_videos(head, images.to("cuda"))
+    latents = head.encode_video(
+        videos,
+        tiled=head.tiled,
+        tile_size=(head.tile_size_height, head.tile_size_width),
+        tile_stride=(head.tile_stride_height, head.tile_stride_width),
+    )
+    recon_frames = _decode_latents_to_frames(head, latents)
+    recon_frames = recon_frames[drop_prefix : drop_prefix + frames.shape[0]]
+    if recon_frames.shape[0] != frames.shape[0]:
+        raise RuntimeError(
+            "Unexpected Wan VAE reconstruction length: "
+            f"got {recon_frames.shape[0]}, expected {frames.shape[0]}"
+        )
+    return recon_frames
+
+
 def _save_video(path: Path, frames: np.ndarray, fps: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     imageio.mimsave(str(path), list(frames), fps=fps, codec="libx264")
@@ -632,8 +662,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--init-frames", type=int, default=int(os.getenv("INIT_FRAMES", "4")))
     parser.add_argument("--init-span", type=int, default=int(os.getenv("INIT_SPAN", "24")))
     parser.add_argument("--num-prediction-chunks", type=int, default=int(os.getenv("NUM_PREDICTION_CHUNKS", "1")))
-    parser.add_argument("--num-inference-steps", type=int, default=int(os.getenv("NUM_INFERENCE_STEPS", "4")))
-    parser.add_argument("--cfg-scale", type=float, default=float(os.getenv("CFG_SCALE", "5.0")))
+    parser.add_argument("--num-inference-steps", type=int, default=int(os.getenv("NUM_INFERENCE_STEPS", "20")))
+    parser.add_argument("--cfg-scale", type=float, default=float(os.getenv("CFG_SCALE", "3.0")))
     parser.add_argument("--seed", type=int, default=int(os.getenv("WAN_SEED", "1140")))
     parser.add_argument("--fps", type=int, default=int(os.getenv("OUTPUT_FPS", "5")))
     parser.add_argument("--max-replay-steps", type=int, default=None)
@@ -708,6 +738,7 @@ def main() -> None:
         args.prompt,
         args.negative_prompt,
     )
+    context_vae_recon_frames = _reconstruct_frames_with_vae(head, context_frames)
 
     pred_latents: list[torch.Tensor] = []
 
@@ -752,10 +783,12 @@ def main() -> None:
     env_slug = str(metadata["env_id"]).replace("/", "_").replace("-", "_")
     seed = metadata["seed"]
     context_path = out_dir / f"{env_slug}_seed{seed}_context_{args.image_height}x{args.image_width}.mp4"
+    context_vae_recon_path = out_dir / f"{env_slug}_seed{seed}_context_vae_recon_{args.image_height}x{args.image_width}.mp4"
     pred_path = out_dir / f"{env_slug}_seed{seed}_wan22_base_pred_{args.image_height}x{args.image_width}.mp4"
     manifest_path = out_dir / f"{env_slug}_seed{seed}_wan22_base_manifest.json"
 
     _save_video(context_path, context_frames, fps=args.fps)
+    _save_video(context_vae_recon_path, context_vae_recon_frames, fps=args.fps)
     _save_video(pred_path, pred_frames, fps=args.fps)
 
     manifest = {
@@ -764,11 +797,14 @@ def main() -> None:
         "negative_prompt": args.negative_prompt,
         "context_indices": context_indices,
         "context_video": str(context_path),
+        "context_vae_reconstruction_video": str(context_vae_recon_path),
         "prediction_video": str(pred_path),
         "prediction_frames": int(pred_frames.shape[0]),
+        "context_vae_reconstruction_frames": int(context_vae_recon_frames.shape[0]),
         "image_height": args.image_height,
         "image_width": args.image_width,
         "num_inference_steps": args.num_inference_steps,
+        "cfg_scale": args.cfg_scale,
         "num_prediction_chunks": args.num_prediction_chunks,
         "wan22_ckpt_dir": str(wan22_ckpt_dir),
         "image_encoder_dir": str(image_encoder_dir),
@@ -778,6 +814,7 @@ def main() -> None:
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     print(f"Saved Motion2D context video: {context_path}", flush=True)
+    print(f"Saved Wan VAE context reconstruction video: {context_vae_recon_path}", flush=True)
     print(f"Saved original Wan2.2 5B prediction video: {pred_path}", flush=True)
     print(f"Saved manifest: {manifest_path}", flush=True)
 
