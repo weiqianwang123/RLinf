@@ -20,8 +20,8 @@ os_env_vars:
   IMAGE_ENCODER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.1-I2V-14B-480P
   TOKENIZER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/umt5-xxl
   FLASH_ATTN_WHEELHOUSE: /data/nas_ray/home/robin_wang/dream-zero/wheels/flash-attn
-  KINDER_ROOT: /home/robin_wang/kindergarden
-  KINDER_DEMO_ROOT: /home/robin_wang/kindergarden/demos
+  KINDER_ROOT: /data/nas_ray/home/robin_wang/kindergarden
+  KINDER_DEMO_ROOT: /data/nas_ray/home/robin_wang/kindergarden/demos
   KINDER_DEMO_PATH: ""
   MOTION2D_PASSAGE: "2"
   KINDER_PROMPT: Move the robot into the target region while avoiding obstacles.

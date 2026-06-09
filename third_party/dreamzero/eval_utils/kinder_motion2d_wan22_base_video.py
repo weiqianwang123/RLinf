@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import cv2
+import dill as pkl
 from einops import rearrange
 import imageio
 import numpy as np
@@ -65,6 +66,11 @@ def _resolve_demo_path(
     return candidates[0]
 
 
+def _load_demo(demo_path: Path) -> dict:
+    with demo_path.open("rb") as f:
+        return pkl.load(f)
+
+
 def _resize_frame(frame: np.ndarray, height: int, width: int) -> np.ndarray:
     if frame.shape[:2] == (height, width):
         return frame
@@ -82,10 +88,9 @@ def _replay_motion2d_demo(
     _add_kinder_to_path(kinder_root)
 
     import kinder
-    from kinder.utils import load_demo
 
     kinder.register_all_environments()
-    demo = load_demo(demo_path)
+    demo = _load_demo(demo_path)
     env_id = str(demo["env_id"])
     if "Motion2D" not in env_id:
         raise ValueError(f"Expected a Motion2D demo, got env_id={env_id!r}")
