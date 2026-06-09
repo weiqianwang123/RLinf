@@ -86,6 +86,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "video_keys": ["image"],
         "use_modality_json": False,
         "default_dataset_root": None,
+        "resolution_order": "width_height",
     },
 }
 
@@ -174,11 +175,29 @@ def _feature_resolution(feature: dict[str, Any]) -> list[int]:
     return [int(shape[0]), int(shape[1])]
 
 
+def _feature_resolution_for_dreamzero(
+    feature: dict[str, Any],
+    *,
+    resolution_order: str = "height_width",
+) -> list[int]:
+    """Return video resolution in the order expected by Groot transforms."""
+    resolution = _feature_resolution(feature)
+    if resolution_order == "height_width":
+        return resolution
+    if resolution_order == "width_height":
+        return [resolution[1], resolution[0]]
+    raise ValueError(
+        f"Unsupported resolution_order={resolution_order!r}; "
+        "expected 'height_width' or 'width_height'."
+    )
+
+
 def _video_metadata_from_feature(
     info: dict[str, Any],
     feature_key: str,
     *,
     short_name: str | None = None,
+    resolution_order: str = "height_width",
 ) -> dict[str, Any]:
     feature = (info.get("features") or {}).get(feature_key, {})
     video_info = feature.get("video_info") or feature.get("info") or {}
@@ -191,7 +210,9 @@ def _video_metadata_from_feature(
     elif len(feature.get("shape") or []) >= 3:
         channels = int(feature["shape"][-1])
     return {
-        "resolution": _feature_resolution(feature),
+        "resolution": _feature_resolution_for_dreamzero(
+            feature, resolution_order=resolution_order
+        ),
         "channels": channels,
         "fps": fps,
     }
@@ -255,12 +276,16 @@ def _build_split_statistics(
 def _video_modalities_from_modality(
     info: dict[str, Any],
     modality_cfg: dict[str, Any],
+    *,
+    resolution_order: str = "height_width",
 ) -> dict[str, dict[str, Any]]:
     video_cfg = modality_cfg.get("video") or {}
     result: dict[str, dict[str, Any]] = {}
     for short_name, spec in video_cfg.items():
         original_key = spec.get("original_key", short_name)
-        result[short_name] = _video_metadata_from_feature(info, original_key)
+        result[short_name] = _video_metadata_from_feature(
+            info, original_key, resolution_order=resolution_order
+        )
     return result
 
 
@@ -283,11 +308,15 @@ def _infer_video_keys(info: dict[str, Any]) -> list[str]:
 def _video_modalities_simple(
     info: dict[str, Any],
     video_keys: list[str],
+    *,
+    resolution_order: str = "height_width",
 ) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for video_key in video_keys:
         short_name = video_key.removeprefix("observation.images.")
-        result[short_name] = _video_metadata_from_feature(info, video_key)
+        result[short_name] = _video_metadata_from_feature(
+            info, video_key, resolution_order=resolution_order
+        )
     return result
 
 
@@ -300,6 +329,7 @@ def build_metadata(
     video_keys: list[str] | None,
     use_modality_json: bool,
     max_episodes: int | None,
+    resolution_order: str = "height_width",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     meta_dir = dataset_root / "meta"
     info = _load_json(meta_dir / "info.json")
@@ -349,7 +379,9 @@ def build_metadata(
         action_modalities = _build_split_modalities(
             modality_cfg, kind="action", full_dim=int(action.shape[-1])
         )
-        video_modalities = _video_modalities_from_modality(info, modality_cfg)
+        video_modalities = _video_modalities_from_modality(
+            info, modality_cfg, resolution_order=resolution_order
+        )
         lerobot_stats = {
             state_key: state_stats_full,
             action_key: action_stats_full,
@@ -385,7 +417,9 @@ def build_metadata(
                 "continuous": True,
             }
         }
-        video_modalities = _video_modalities_simple(info, video_keys)
+        video_modalities = _video_modalities_simple(
+            info, video_keys, resolution_order=resolution_order
+        )
         lerobot_stats = {
             "state": state_stats_full,
             "actions": action_stats_full,
@@ -490,6 +524,7 @@ def main() -> None:
                 video_keys=preset.get("video_keys"),
                 use_modality_json=bool(preset["use_modality_json"]),
                 max_episodes=args.max_episodes,
+                resolution_order=str(preset.get("resolution_order", "height_width")),
             )
             combined.update(metadata)
 

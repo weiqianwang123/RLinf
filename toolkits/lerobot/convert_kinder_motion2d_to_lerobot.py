@@ -320,7 +320,8 @@ def _write_dreamzero_metadata(
             "modalities": {
                 "video": {
                     "image": {
-                        "resolution": [int(image_height), int(image_width)],
+                        # Groot VideoToTensor checks THWC input as (W, H).
+                        "resolution": [int(image_width), int(image_height)],
                         "channels": 3,
                         "fps": float(fps),
                     }

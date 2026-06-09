@@ -314,6 +314,9 @@ data/chunk-000/episode_000000.parquet
 ```
 
 `metadata.json` contains the DreamZero embodiment entry `kinder_motion2d`.
+Its video modality resolution is written as `[320, 160]` because Groot
+`VideoToTensor` checks THWC input as `(width, height)`. This does not change the
+actual image feature shape in `meta/info.json`, which remains `[160, 320, 3]`.
 `meta/modality.json` maps:
 
 ```text

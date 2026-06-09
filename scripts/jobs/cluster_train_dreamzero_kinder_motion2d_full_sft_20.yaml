@@ -162,17 +162,14 @@ tasks:
         export PYTHONPATH="$RLINF_ROOT:$DREAMZERO_PATH:${PYTHONPATH:-}"
 
         mkdir -p "$RLINF_OUTPUT_ROOT" "$(dirname "$DREAMZERO_METADATA_JSON")"
-        if [ ! -f "$DREAMZERO_METADATA_JSON" ]; then
-          echo "Generating DreamZero KinDER Motion2D metadata: $DREAMZERO_METADATA_JSON"
-          python toolkits/lerobot/generate_dreamzero_metadata.py \
-            --preset kinder_motion2d \
-            --dataset-root "$KINDER_MOTION2D_DATA_ROOT" \
-            --output-metadata "$DREAMZERO_METADATA_JSON"
-        else
-          echo "Using existing DreamZero KinDER Motion2D metadata: $DREAMZERO_METADATA_JSON"
-        fi
+        echo "Generating DreamZero KinDER Motion2D metadata: $DREAMZERO_METADATA_JSON"
+        python toolkits/lerobot/generate_dreamzero_metadata.py \
+          --preset kinder_motion2d \
+          --dataset-root "$KINDER_MOTION2D_DATA_ROOT" \
+          --output-metadata "$DREAMZERO_METADATA_JSON"
 
         python -c "import json, sys; from pathlib import Path; p=Path(sys.argv[1]); m=json.loads(p.read_text()); (\"kinder_motion2d\" in m) or (_ for _ in ()).throw(SystemExit(\"ERROR: kinder_motion2d missing from %s; keys=%s\" % (p, list(m)))); print(\"DreamZero KinDER Motion2D metadata OK\")" "$DREAMZERO_METADATA_JSON"
+        python -c "import json, sys; from pathlib import Path; p=Path(sys.argv[1]); h=int(sys.argv[2]); w=int(sys.argv[3]); m=json.loads(p.read_text()); resolution=m[\"kinder_motion2d\"][\"modalities\"][\"video\"][\"image\"].get(\"resolution\"); expected=[w, h]; print(\"DreamZero KinDER Motion2D metadata video resolution=%s expected=%s\" % (resolution, expected)); resolution == expected or (_ for _ in ()).throw(SystemExit(\"ERROR: metadata video.image.resolution=%s; expected %s for Groot VideoToTensor\" % (resolution, expected)))" "$DREAMZERO_METADATA_JSON" "$RLINF_TARGET_VIDEO_HEIGHT" "$RLINF_TARGET_VIDEO_WIDTH"
 
         python -c "import importlib; modules=(\"rlinf\", \"groot\", \"rlinf.data.datasets.dreamzero.data_transforms.kinder_motion2d\", \"rlinf.models.embodiment.dreamzero\"); [importlib.import_module(m) for m in modules]; print(\"RLinf DreamZero KinDER Motion2D runtime imports OK\")"
 
