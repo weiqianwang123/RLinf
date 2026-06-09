@@ -24,7 +24,13 @@ import torch
 from transformers.feature_extraction_utils import BatchFeature
 
 
-DEFAULT_PROMPT = "Move the robot into the target region while avoiding obstacles."
+DEFAULT_PROMPT = (
+    "A top-down 2D navigation scene. The round purple robot moves through the "
+    "maze, avoids all black wall obstacles, and reaches the blue square goal on "
+    "the right. Keep the same simple white background, black walls, purple "
+    "circular robot, and blue square target. The robot should move smoothly and "
+    "must not pass through obstacles."
+)
 DEFAULT_NEGATIVE_PROMPT = ""
 
 
