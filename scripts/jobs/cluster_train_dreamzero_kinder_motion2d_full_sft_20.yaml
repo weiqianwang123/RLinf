@@ -21,7 +21,7 @@ os_env_vars:
   MAX_STEPS: "20"
   SAVE_INTERVAL: "-1"
   LOG_INTERVAL: "1"
-  RLINF_CONFIG_NAME: kinder_motion2d_sft_dreamzero_5b_lora_10eps
+  RLINF_CONFIG_NAME: kinder_motion2d_sft_dreamzero_5b_full_10eps
   RLINF_DATALOADER_NUM_WORKERS: "2"
   RLINF_PREFETCH_FACTOR: "2"
   RLINF_SAVE_FULL_MODEL_WEIGHTS: "false"
@@ -30,8 +30,8 @@ os_env_vars:
   RLINF_VIDEO_BACKEND: pyav
   NO_ALBUMENTATIONS_UPDATE: "1"
   HYDRA_FULL_ERROR: "1"
-  RLINF_EXPERIMENT_NAME: rlinf_dreamzero_kinder_motion2d_lora_sft_20step_smoke
-  RLINF_OUTPUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_kinder_motion2d_lora_sft_20step_smoke
+  RLINF_EXPERIMENT_NAME: rlinf_dreamzero_kinder_motion2d_full_sft_20step_smoke
+  RLINF_OUTPUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_kinder_motion2d_full_sft_20step_smoke
   RLINF_LOGGER_BACKENDS: '[tensorboard]'
   RLINF_WANDB_PROJECT: dreamzero
   DREAMZERO_PATH: third_party/dreamzero
@@ -45,7 +45,7 @@ os_env_vars:
   TOKENIZER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/umt5-xxl
 
 tasks:
-  - name: rlinf-dreamzero-kinder-motion2d-lora-sft-20step
+  - name: rlinf-dreamzero-kinder-motion2d-full-sft-20step
     type: shell
     num_gpus: 8
     timeout: 14400
@@ -101,7 +101,7 @@ tasks:
           fi
         }
 
-        echo "RLinf DreamZero KinDER Motion2D LoRA SFT 20-step smoke preflight"
+        echo "RLinf DreamZero KinDER Motion2D full-parameter SFT 20-step smoke preflight"
         echo "NUM_GPUS=$NUM_GPUS"
         echo "PER_DEVICE_BS=$PER_DEVICE_BS"
         echo "GLOBAL_BATCH_SIZE=$GLOBAL_BATCH_SIZE"
@@ -200,10 +200,8 @@ tasks:
           actor.model.metadata_json_path="$DREAMZERO_METADATA_JSON" \
           actor.model.target_video_height="$RLINF_TARGET_VIDEO_HEIGHT" \
           actor.model.target_video_width="$RLINF_TARGET_VIDEO_WIDTH" \
-          actor.model.is_lora=true \
-          actor.model.action_head_cfg.config.train_architecture=lora \
-          actor.model.action_head_cfg.config.lora_rank=4 \
-          actor.model.action_head_cfg.config.lora_alpha=4 \
+          actor.model.is_lora=false \
+          actor.model.action_head_cfg.config.train_architecture=full \
           actor.optim.total_training_steps="$MAX_STEPS" \
           actor.fsdp_config.save_full_model_weights="$RLINF_SAVE_FULL_MODEL_WEIGHTS"
       '

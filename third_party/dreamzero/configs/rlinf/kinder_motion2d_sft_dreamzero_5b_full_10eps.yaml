@@ -68,7 +68,7 @@ actor:
     target_view_width: 320
     max_action_dim: 32
     max_state_dim: 64
-    is_lora: true
+    is_lora: false
     embodiment_tag: kinder_motion2d
     embodiment_tag_mapping:
       kinder_motion2d: 22
@@ -82,10 +82,7 @@ actor:
     action_head_cfg:
       config:
         num_frames: 9
-        train_architecture: lora
-        lora_rank: 4
-        lora_alpha: 4
-        lora_target_modules: q,k,v,o,ffn.0,ffn.2
+        train_architecture: full
         tune_diffusion_model: true
         tune_projector: true
         action_loss_embodiment_ids:
@@ -94,7 +91,7 @@ actor:
           max_chunk_size: 1
 
   optim:
-    lr: 1.0e-4
+    lr: 1.0e-5
     adam_beta1: 0.95
     adam_beta2: 0.999
     adam_eps: 1.0e-08
