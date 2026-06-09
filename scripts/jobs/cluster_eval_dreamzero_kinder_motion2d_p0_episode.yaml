@@ -206,6 +206,7 @@ tasks:
         python -m pip install -e "$KINDER_ROOT" --no-deps
         python -m pip install "shapely>=2.1.2" "relational_structs>=0.0.1" "prpl_utils>=0.0.1" "tomsgeoms2d>=0.0.1"
 
+
         python -c "import importlib; modules=(\"rlinf\", \"groot\", \"torch\", \"cv2\", \"imageio\", \"kinder\", \"hydra\"); [importlib.import_module(m) for m in modules]; print(\"DreamZero KinDER Motion2D policy eval runtime imports OK\")"
 
         python "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_policy_rollout.py"
