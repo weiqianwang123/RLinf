@@ -282,6 +282,50 @@ robot dims as valid.
 Keep `target_video_height` and `target_video_width` explicit. The model config
 default still contains `176x320`; do not rely on defaults.
 
+## Base Wan2.2 Motion2D Video Smoke
+
+Before converting Motion2D data for SFT, run a single-episode video prediction
+smoke test with the original Wan2.2-TI2V-5B weights only:
+
+```bash
+md_ai_kit submit scripts/jobs/cluster_predict_wan22_5b_kinder_motion2d_episode.yaml --schedule
+```
+
+This job is intentionally not a training job. It does not load RLinf actor
+weights, DreamZero SFT weights, or any converted checkpoint. It only loads the
+raw Wan2.2 component files:
+
+```text
+Wan2.2-TI2V-5B diffusion shards
+Wan2.2 T5 text encoder
+Wan2.2 VAE
+Wan2.1 CLIP image encoder
+umt5-xxl tokenizer
+```
+
+The smoke script replays one `Motion2D-p2` demonstration, renders the single
+KinDER camera with `env.render()`, resizes frames to `160x320`, samples a few
+context frames, and runs a text/image-conditioned Wan video prediction. Default
+text prompt:
+
+```text
+Move the robot into the target region while avoiding obstacles.
+```
+
+Outputs are written under:
+
+```text
+/data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_wan22_base_smoke
+```
+
+Expected files:
+
+```text
+*_context_160x320.mp4
+*_wan22_base_pred_160x320.mp4
+*_wan22_base_manifest.json
+```
+
 ## Open Implementation Checks
 
 - Pick a `kinder_motion2d` embodiment projector id less than DreamZero

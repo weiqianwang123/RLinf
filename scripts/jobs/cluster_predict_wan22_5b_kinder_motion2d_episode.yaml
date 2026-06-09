@@ -1,0 +1,175 @@
+config_version: 1
+cluster: baidu_a800
+num_gpus: 1
+image: ai-base:ubuntu22.04-sim5.0.0-lab_MD2.2.1-ray2.52.0-cu12.8_devel-v1.4
+
+git_workspace:
+  repos:
+    - repo_url: https://gitlab.mondorobotics.com/sysdev/aidev/mondo-ai.git
+      commit_sha: robin_wang/rlinf-dreamzero
+
+pip_packages: []
+pip_directories: []
+py_modules: []
+py_paths: []
+log_folder: logs
+
+os_env_vars:
+  DREAMZERO_PATH: third_party/dreamzero
+  WAN22_CKPT_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.2-TI2V-5B
+  IMAGE_ENCODER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.1-I2V-14B-480P
+  TOKENIZER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/umt5-xxl
+  FLASH_ATTN_WHEELHOUSE: /data/nas_ray/home/robin_wang/dream-zero/wheels/flash-attn
+  KINDER_ROOT: /home/robin_wang/kindergarden
+  KINDER_DEMO_ROOT: /home/robin_wang/kindergarden/demos
+  KINDER_DEMO_PATH: ""
+  MOTION2D_PASSAGE: "2"
+  KINDER_PROMPT: Move the robot into the target region while avoiding obstacles.
+  IMAGE_HEIGHT: "160"
+  IMAGE_WIDTH: "320"
+  START_FRAME: "0"
+  INIT_FRAMES: "4"
+  INIT_SPAN: "24"
+  NUM_PREDICTION_CHUNKS: "1"
+  NUM_INFERENCE_STEPS: "4"
+  CFG_SCALE: "5.0"
+  WAN_SEED: "1140"
+  OUTPUT_FPS: "5"
+  OUT_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_wan22_base_smoke
+  WANDB_MODE: offline
+  HF_HUB_OFFLINE: "1"
+  DREAMZERO_DISABLE_TORCH_COMPILE: "1"
+  NUM_DIT_STEPS: "16"
+  MPLBACKEND: Agg
+  MPLCONFIGDIR: /tmp/matplotlib
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_CACHE_DIR: /data/nas_ray/home/robin_wang/.cache/pip
+
+tasks:
+  - name: wan22-5b-base-kinder-motion2d-video
+    type: shell
+    num_gpus: 1
+    timeout: 14400
+    cmd: |
+      bash -lc '
+        set -euo pipefail
+
+        echo "Job workspace=$(pwd)"
+        if [ -d "third_party/dreamzero/groot" ]; then
+          export RLINF_ROOT="$(pwd)"
+          export DREAMZERO_ROOT="$(pwd)/third_party/dreamzero"
+        elif [ -d "md_dream/dreamzero/groot" ]; then
+          export RLINF_ROOT="$(pwd)"
+          export DREAMZERO_ROOT="$(pwd)/md_dream/dreamzero"
+        elif [ -d "groot" ]; then
+          export DREAMZERO_ROOT="$(pwd)"
+          export RLINF_ROOT="$(pwd)"
+        else
+          echo "ERROR: cannot find bundled DreamZero root under workspace: $(pwd)" >&2
+          ls -la >&2
+          find . -maxdepth 4 -type d -name groot -print >&2 || true
+          exit 1
+        fi
+
+        if [ "${DREAMZERO_PATH#/}" = "$DREAMZERO_PATH" ]; then
+          export DREAMZERO_PATH="$RLINF_ROOT/$DREAMZERO_PATH"
+        fi
+        export DREAMZERO_ROOT="$DREAMZERO_PATH"
+
+        if [ ! -d "$KINDER_ROOT/src/kinder" ]; then
+          for candidate in \
+            /home/robin_wang/kindergarden \
+            /data/nas_ray/home/robin_wang/kindergarden \
+            "$RLINF_ROOT/../kindergarden"; do
+            if [ -d "$candidate/src/kinder" ]; then
+              export KINDER_ROOT="$candidate"
+              break
+            fi
+          done
+        fi
+        if [ ! -d "$KINDER_DEMO_ROOT" ] && [ -d "$KINDER_ROOT/demos" ]; then
+          export KINDER_DEMO_ROOT="$KINDER_ROOT/demos"
+        fi
+        export PYTHONPATH="$DREAMZERO_ROOT:$KINDER_ROOT/src:${PYTHONPATH:-}"
+
+        echo "RLINF_ROOT=$RLINF_ROOT"
+        echo "DREAMZERO_ROOT=$DREAMZERO_ROOT"
+        echo "WAN22_CKPT_DIR=$WAN22_CKPT_DIR"
+        echo "IMAGE_ENCODER_DIR=$IMAGE_ENCODER_DIR"
+        echo "TOKENIZER_DIR=$TOKENIZER_DIR"
+        echo "KINDER_ROOT=$KINDER_ROOT"
+        echo "KINDER_DEMO_ROOT=$KINDER_DEMO_ROOT"
+        echo "KINDER_DEMO_PATH=$KINDER_DEMO_PATH"
+        echo "MOTION2D_PASSAGE=$MOTION2D_PASSAGE"
+        echo "KINDER_PROMPT=$KINDER_PROMPT"
+        echo "IMAGE_HEIGHT=$IMAGE_HEIGHT"
+        echo "IMAGE_WIDTH=$IMAGE_WIDTH"
+        echo "INIT_FRAMES=$INIT_FRAMES"
+        echo "INIT_SPAN=$INIT_SPAN"
+        echo "NUM_PREDICTION_CHUNKS=$NUM_PREDICTION_CHUNKS"
+        echo "NUM_INFERENCE_STEPS=$NUM_INFERENCE_STEPS"
+        echo "OUT_DIR=$OUT_DIR"
+        echo "Using original Wan2.2 5B weights only; no RLinf/SFT checkpoint will be loaded."
+
+        require_dir() {
+          if [ ! -d "$1" ]; then
+            echo "ERROR: missing directory for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_nonempty_dir() {
+          require_dir "$1" "$2"
+          if [ -z "$(ls -A "$1" 2>/dev/null)" ]; then
+            echo "ERROR: empty directory for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_file() {
+          if [ ! -f "$1" ]; then
+            echo "ERROR: missing file for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_dir "$DREAMZERO_ROOT/groot" "bundled DreamZero groot"
+        require_file "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_wan22_base_video.py" "Motion2D Wan2.2 base script"
+        require_nonempty_dir "$WAN22_CKPT_DIR" WAN22_CKPT_DIR
+        require_file "$WAN22_CKPT_DIR/models_t5_umt5-xxl-enc-bf16.pth" "Wan2.2 text encoder"
+        require_file "$WAN22_CKPT_DIR/Wan2.2_VAE.pth" "Wan2.2 VAE"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model.safetensors.index.json" "Wan2.2 DiT index"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model-00001-of-00003.safetensors" "Wan2.2 DiT shard 1"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model-00002-of-00003.safetensors" "Wan2.2 DiT shard 2"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model-00003-of-00003.safetensors" "Wan2.2 DiT shard 3"
+        require_file "$IMAGE_ENCODER_DIR/models_clip_open-clip-xlm-roberta-large-vit-huge-14.pth" "Wan2.1 CLIP image encoder"
+        require_nonempty_dir "$TOKENIZER_DIR" TOKENIZER_DIR
+        require_nonempty_dir "$KINDER_ROOT" KINDER_ROOT
+        require_nonempty_dir "$KINDER_DEMO_ROOT" KINDER_DEMO_ROOT
+        if [ -n "$KINDER_DEMO_PATH" ]; then
+          require_file "$KINDER_DEMO_PATH" KINDER_DEMO_PATH
+        else
+          require_nonempty_dir "$KINDER_DEMO_ROOT/Motion2D-p$MOTION2D_PASSAGE" "Motion2D-p${MOTION2D_PASSAGE} demos"
+        fi
+        if ! ls "$FLASH_ATTN_WHEELHOUSE"/flash_attn*.whl >/dev/null 2>&1; then
+          echo "ERROR: flash-attn wheel not found in $FLASH_ATTN_WHEELHOUSE" >&2
+          exit 1
+        fi
+
+        mkdir -p "$PIP_CACHE_DIR" "$OUT_DIR" "$MPLCONFIGDIR"
+        python --version
+        nvidia-smi || true
+
+        cd "$DREAMZERO_ROOT"
+        python -m pip install -U pip
+        python -m pip install -e "$DREAMZERO_ROOT" --no-deps
+        python -m pip install -r "$DREAMZERO_ROOT/requirements-cluster-runtime.txt"
+        python "$DREAMZERO_ROOT/scripts/cluster/verify_cluster_runtime.py"
+        python -m pip install --no-index --no-deps --find-links "$FLASH_ATTN_WHEELHOUSE" flash-attn
+        python -m pip install -e "$KINDER_ROOT" --no-deps
+        python -m pip install "shapely>=2.1.2" "relational_structs>=0.0.1" "prpl_utils>=0.0.1" "tomsgeoms2d>=0.0.1"
+
+        python -c "import importlib; modules=(\"groot\", \"torch\", \"cv2\", \"imageio\", \"kinder\", \"relational_structs\", \"tomsgeoms2d\"); [importlib.import_module(m) for m in modules]; print(\"Wan2.2 base Motion2D runtime imports OK\")"
+
+        python "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_wan22_base_video.py"
+      '
