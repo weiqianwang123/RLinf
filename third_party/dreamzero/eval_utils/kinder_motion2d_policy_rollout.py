@@ -214,8 +214,6 @@ def _compose_model_cfg(args: argparse.Namespace):
                 f"actor.model.metadata_json_path={args.metadata_json}",
                 f"actor.model.action_head_cfg.config.num_inference_timesteps={args.num_inference_steps}",
                 "actor.model.action_head_cfg.config.use_gradient_checkpointing=false",
-                "actor.model.action_head_cfg.config.use_fine_grained_gradient_checkpointing=false",
-                "actor.model.action_head_cfg.config.use_pre_fsdp_block_checkpointing=false",
                 "actor.model.load_to_device=false",
             ],
         )
@@ -239,6 +237,10 @@ def _make_policy(args: argparse.Namespace):
         model.action_head.num_inference_timesteps = int(args.num_inference_steps)
         if hasattr(model.action_head, "model"):
             model.action_head.model.gradient_checkpointing = False
+            if hasattr(model.action_head.model, "fine_grained_gradient_checkpointing"):
+                model.action_head.model.fine_grained_gradient_checkpointing = False
+            if hasattr(model.action_head.model, "pre_fsdp_block_checkpointing"):
+                model.action_head.model.pre_fsdp_block_checkpointing = False
     return model
 
 
