@@ -284,9 +284,9 @@ The conversion is intentionally local first. After validation, sync the dataset
 to the cluster NAS:
 
 ```bash
-rsync -a -e 'ssh -p 32032' \
-  /home/robin_wang/dream-zero/data/kinder_motion2d_10eps/ \
-  root@172.20.0.26:/data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_10eps/
+scp -P 32032 -r \
+  /home/robin_wang/dream-zero/data/kinder_motion2d_10eps \
+  root@172.20.0.26:/data/nas_ray/home/robin_wang/dream-zero/data/
 ```
 
 Local smoke result:
@@ -325,6 +325,26 @@ task -> annotation.task
 
 ## DreamZero Config Notes
 
+For the 10-episode smoke, use SFT with DreamZero LoRA enabled:
+
+```text
+actor.model.is_lora=true
+actor.model.action_head_cfg.config.train_architecture=lora
+actor.model.action_head_cfg.config.lora_rank=4
+actor.model.action_head_cfg.config.lora_alpha=4
+```
+
+The 10-episode dataset is too small for a meaningful full-parameter fine-tune.
+The first goal is an overfit smoke test: batch construction works, video/state
+action masks are correct, `train/loss` and `train/action_loss` log, and the
+checkpoint path is writable. After that, convert more p0/p1/p2 episodes before
+raising steps or considering larger trainable parameter sets.
+
+For the 10-episode smoke, use `max_chunk_size=1`, which gives one 9-frame video
+chunk, one robot-state token, and one 16-step action chunk per sample. This
+keeps even the shortest 39-frame Motion2D demonstrations sampleable. Larger
+datasets can move back to `max_chunk_size=2` or `4`.
+
 Set these explicitly for Kinder Motion2D:
 
 ```yaml
@@ -349,6 +369,37 @@ robot dims as valid.
 
 Keep `target_video_height` and `target_video_width` explicit. The model config
 default still contains `176x320`; do not rely on defaults.
+
+## Motion2D LoRA SFT Smoke
+
+After the 10-episode dataset is copied to NAS, submit:
+
+```bash
+md_ai_kit submit scripts/jobs/cluster_train_dreamzero_kinder_motion2d_lora_sft_20.yaml --schedule
+```
+
+The job expects:
+
+```text
+KINDER_MOTION2D_DATA_ROOT=/data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_10eps
+DREAMZERO_METADATA_JSON=/data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_10eps/metadata.json
+RLINF_CONFIG_NAME=kinder_motion2d_sft_dreamzero_5b_lora_10eps
+PER_DEVICE_BS=1
+GLOBAL_BATCH_SIZE=8
+MAX_STEPS=20
+max_chunk_size=1
+num_frames=9
+```
+
+Success criteria:
+
+```text
+RLinf DreamZero KinDER Motion2D runtime imports OK
+DreamZero KinDER Motion2D metadata OK
+Trainable parameters in diffusion model is much smaller than 5.6B
+logs include train/loss, train/dynamics_loss, and train/action_loss
+target_video_height=160 and target_video_width=320 in the resolved config
+```
 
 ## Base Wan2.2 Motion2D Video Smoke
 
@@ -415,16 +466,12 @@ corrupted, check frame normalization, temporal length, VAE weights, and
 
 ## Open Implementation Checks
 
-- Pick a `kinder_motion2d` embodiment projector id less than DreamZero
-  `max_num_embodiments`.
-- Ensure the id is consistent in:
+- `kinder_motion2d` uses embodiment projector id `22`.
+- Ensure the id stays consistent in:
   - `EmbodimentTag`
   - `_EMBODIMENT_REGISTRY`
   - `DEFAULT_TAG_MAPPING`
-  - dataset metadata
   - config overrides
-- Verify whether the action head's `action_loss_embodiment_ids` needs the
-  Kinder id added for action loss logging/training behavior.
 - Put converted LeRobot data on a NAS path visible from cluster before running
   cluster jobs.
 - Add a smoke test that loads one batch through `build_dreamzero_sft_dataloader`

@@ -79,6 +79,14 @@ PRESETS: dict[str, dict[str, Any]] = {
         "use_modality_json": False,
         "default_dataset_root": None,
     },
+    "kinder_motion2d": {
+        "embodiment_tag": "kinder_motion2d",
+        "state_key": "state",
+        "action_key": "actions",
+        "video_keys": ["image"],
+        "use_modality_json": False,
+        "default_dataset_root": None,
+    },
 }
 
 

@@ -27,3 +27,4 @@ class EmbodimentTag(Enum):
     LIBERO_SIM = "libero_sim"
     OXE_DROID = "oxe_droid"
     FRANKA_PNP = "franka_pnp"
+    KINDER_MOTION2D = "kinder_motion2d"
