@@ -298,6 +298,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--demo-root", default=os.getenv("KINDER_DEMO_ROOT", "/home/robin_wang/kindergarden/demos"))
     parser.add_argument("--demo-path", default=os.getenv("KINDER_DEMO_PATH", ""))
     parser.add_argument("--demo-selection", choices=["first", "latest", "random"], default=os.getenv("KINDER_DEMO_SELECTION", "first"))
+    parser.add_argument("--env-id", default=os.getenv("KINDER_ENV_ID", ""))
+    parser.add_argument("--eval-seed", type=int, default=int(os.getenv("KINDER_EVAL_SEED")) if os.getenv("KINDER_EVAL_SEED") else None)
     parser.add_argument("--motion2d-passage", type=int, default=int(os.getenv("MOTION2D_PASSAGE", "0")))
     parser.add_argument("--prompt", default=os.getenv("KINDER_PROMPT", DEFAULT_PROMPT))
     parser.add_argument("--wan22-ckpt-dir", default=os.getenv("WAN22_CKPT_DIR", ""))
@@ -340,7 +342,8 @@ def main() -> None:
     _add_path(kinder_root)
 
     _require_nonempty_dir(kinder_root, "KINDER_ROOT")
-    _require_nonempty_dir(demo_root, "KINDER_DEMO_ROOT")
+    if not args.env_id:
+        _require_nonempty_dir(demo_root, "KINDER_DEMO_ROOT")
     _require_file(Path(args.metadata_json).expanduser(), "DreamZero metadata.json")
     _require_file(Path(args.wan22_text_encoder_path).expanduser(), "Wan2.2 text encoder")
     _require_file(Path(args.wan22_vae_path).expanduser(), "Wan2.2 VAE")
@@ -354,19 +357,29 @@ def main() -> None:
     import kinder
 
     kinder.register_all_environments()
-    demo_path = _resolve_demo_path(
-        args.demo_path or None,
-        demo_root,
-        args.motion2d_passage,
-        args.demo_selection,
-    )
-    demo = _load_demo(demo_path)
-    env_id = str(demo["env_id"])
+    demo_path = None
+    demo_seed = None
+    if args.env_id:
+        env_id = args.env_id
+        if args.eval_seed is None:
+            raise RuntimeError("KINDER_EVAL_SEED/--eval-seed is required with KINDER_ENV_ID/--env-id")
+    else:
+        demo_path = _resolve_demo_path(
+            args.demo_path or None,
+            demo_root,
+            args.motion2d_passage,
+            args.demo_selection,
+        )
+        demo = _load_demo(demo_path)
+        env_id = str(demo["env_id"])
+        demo_seed = int(demo["seed"])
+    eval_seed = int(args.eval_seed if args.eval_seed is not None else demo_seed)
     if "Motion2D" not in env_id:
         raise ValueError(f"Expected Motion2D demo, got {env_id!r}")
 
-    print(f"Eval demo: {demo_path}", flush=True)
+    print(f"Eval demo: {demo_path if demo_path is not None else '<env-seed>'}", flush=True)
     print(f"Env id: {env_id}", flush=True)
+    print(f"Eval seed: {eval_seed}", flush=True)
     print(f"Prompt: {args.prompt}", flush=True)
     print(f"Model weights: {args.model_weights}", flush=True)
 
@@ -391,7 +404,7 @@ def main() -> None:
     total_reward = 0.0
 
     try:
-        env.reset(seed=int(demo["seed"]))
+        env.reset(seed=eval_seed)
         state_env = env.unwrapped if hasattr(env, "unwrapped") else env
         frame = _resize_frame(env.render(), args.image_height, args.image_width)
         frames.append(frame)
@@ -425,7 +438,7 @@ def main() -> None:
                 else:
                     prediction_path = (
                         prediction_video_dir
-                        / f"{env_slug}_seed{int(demo['seed'])}_step_{step:03d}_pred.mp4"
+                        / f"{env_slug}_seed{eval_seed}_step_{step:03d}_pred.mp4"
                     )
                     pred_frames = _decode_video_prediction(model, video_pred)
                     _save_video(prediction_path, pred_frames, fps=args.fps)
@@ -457,13 +470,14 @@ def main() -> None:
         env.close()
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    video_path = out_dir / f"{env_slug}_seed{int(demo['seed'])}_policy_rollout.mp4"
-    manifest_path = out_dir / f"{env_slug}_seed{int(demo['seed'])}_policy_rollout_manifest.json"
+    video_path = out_dir / f"{env_slug}_seed{eval_seed}_policy_rollout.mp4"
+    manifest_path = out_dir / f"{env_slug}_seed{eval_seed}_policy_rollout_manifest.json"
     _save_video(video_path, frames, fps=args.fps)
     manifest = {
-        "demo_path": str(demo_path),
+        "demo_path": str(demo_path) if demo_path is not None else None,
         "env_id": env_id,
-        "seed": int(demo["seed"]),
+        "seed": eval_seed,
+        "demo_seed": demo_seed,
         "prompt": args.prompt,
         "model_weights": str(Path(args.model_weights).expanduser()),
         "video": str(video_path),
