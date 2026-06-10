@@ -236,20 +236,35 @@ def _compose_model_cfg(args: argparse.Namespace):
     from omegaconf import OmegaConf
 
     config_dir = Path(args.dreamzero_root) / "configs" / "rlinf"
+    overrides = [
+        f"actor.model.tokenizer_path={args.tokenizer_dir}",
+        f"actor.model.diffusion_model_pretrained_path={args.wan22_ckpt_dir}",
+        f"actor.model.text_encoder_pretrained_path={args.wan22_text_encoder_path}",
+        f"actor.model.image_encoder_pretrained_path={args.image_encoder_path}",
+        f"actor.model.vae_pretrained_path={args.wan22_vae_path}",
+        f"actor.model.metadata_json_path={args.metadata_json}",
+        f"actor.model.action_head_cfg.config.num_inference_timesteps={args.num_inference_steps}",
+        "actor.model.action_head_cfg.config.use_gradient_checkpointing=false",
+        "actor.model.load_to_device=false",
+    ]
+    if args.action_horizon > 0:
+        overrides.extend(
+            [
+                f"actor.model.action_horizon={args.action_horizon}",
+                f"actor.model.action_head_cfg.config.action_horizon={args.action_horizon}",
+            ]
+        )
+    if args.num_action_per_block > 0:
+        overrides.extend(
+            [
+                f"actor.model.num_action_per_block={args.num_action_per_block}",
+                f"actor.model.action_head_cfg.config.diffusion_model_cfg.num_action_per_block={args.num_action_per_block}",
+            ]
+        )
     with initialize_config_dir(config_dir=str(config_dir), version_base="1.1"):
         cfg = compose(
             config_name=args.config_name,
-            overrides=[
-                f"actor.model.tokenizer_path={args.tokenizer_dir}",
-                f"actor.model.diffusion_model_pretrained_path={args.wan22_ckpt_dir}",
-                f"actor.model.text_encoder_pretrained_path={args.wan22_text_encoder_path}",
-                f"actor.model.image_encoder_pretrained_path={args.image_encoder_path}",
-                f"actor.model.vae_pretrained_path={args.wan22_vae_path}",
-                f"actor.model.metadata_json_path={args.metadata_json}",
-                f"actor.model.action_head_cfg.config.num_inference_timesteps={args.num_inference_steps}",
-                "actor.model.action_head_cfg.config.use_gradient_checkpointing=false",
-                "actor.model.load_to_device=false",
-            ],
+            overrides=overrides,
         )
     return OmegaConf.create(OmegaConf.to_container(cfg.actor.model, resolve=True))
 
@@ -312,6 +327,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--image-width", type=int, default=int(os.getenv("IMAGE_WIDTH", "320")))
     parser.add_argument("--num-frames", type=int, default=int(os.getenv("NUM_CONTEXT_FRAMES", "9")))
     parser.add_argument("--num-inference-steps", type=int, default=int(os.getenv("NUM_INFERENCE_STEPS", "4")))
+    parser.add_argument("--action-horizon", type=int, default=int(os.getenv("RLINF_ACTION_HORIZON", "0")))
+    parser.add_argument("--num-action-per-block", type=int, default=int(os.getenv("RLINF_NUM_ACTION_PER_BLOCK", "0")))
     parser.add_argument("--max-env-steps", type=int, default=int(os.getenv("MAX_ENV_STEPS", "80")))
     parser.add_argument("--fps", type=int, default=int(os.getenv("OUTPUT_FPS", "10")))
     parser.add_argument("--save-prediction-videos", action="store_true", default=_env_truthy("SAVE_PREDICTION_VIDEOS"))
@@ -382,6 +399,11 @@ def main() -> None:
     print(f"Eval seed: {eval_seed}", flush=True)
     print(f"Prompt: {args.prompt}", flush=True)
     print(f"Model weights: {args.model_weights}", flush=True)
+    print(f"Action horizon override: {args.action_horizon or '<config default>'}", flush=True)
+    print(
+        f"Num action per block override: {args.num_action_per_block or '<config default>'}",
+        flush=True,
+    )
 
     model = _make_policy(args)
     env = kinder.make(env_id, render_mode="rgb_array", allow_state_access=True)
@@ -503,6 +525,8 @@ def main() -> None:
         "image_width": args.image_width,
         "num_context_frames": args.num_frames,
         "num_inference_steps": args.num_inference_steps,
+        "action_horizon": args.action_horizon or None,
+        "num_action_per_block": args.num_action_per_block or None,
         "save_prediction_videos": bool(args.save_prediction_videos),
         "prediction_video_every": int(args.prediction_video_every),
         "prediction_video_dir": str(prediction_video_dir),
