@@ -24,7 +24,7 @@ os_env_vars:
   KINDER_DEMO_ROOT: /data/nas_ray/home/robin_wang/kindergarden/demos
   KINDER_DEMO_PATH: ""
   MOTION2D_PASSAGE: "2"
-  KINDER_PROMPT: Move the robot into the target region while avoiding obstacles.
+  KINDER_PROMPT: A top-down 2D navigation scene. The round purple robot moves through the maze, avoids all black wall obstacles, and reaches the blue square goal on the right. Keep the same simple white background, black walls, purple circular robot, and blue square target. The robot should move smoothly and must not pass through obstacles.
   IMAGE_HEIGHT: "160"
   IMAGE_WIDTH: "320"
   START_FRAME: "0"

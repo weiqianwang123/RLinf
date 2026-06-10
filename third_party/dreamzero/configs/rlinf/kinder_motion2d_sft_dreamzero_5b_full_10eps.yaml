@@ -74,7 +74,7 @@ actor:
       kinder_motion2d: 22
     relative_action: false
     relative_action_per_horizon: false
-    default_instruction: Move the robot into the target region while avoiding obstacles.
+    default_instruction: A top-down 2D navigation scene. The round purple robot moves through the maze, avoids all black wall obstacles, and reaches the blue square goal on the right. Keep the same simple white background, black walls, purple circular robot, and blue square target. The robot should move smoothly and must not pass through obstacles.
     always_use_default_instruction: false
     language_dropout_prob: 0.0
     use_video_color_jitter: false

@@ -239,7 +239,7 @@ env_id   string, optional but useful for p0/p1/p2 inspection
 Suggested task text:
 
 ```text
-Move the robot into the target region while avoiding obstacles.
+A top-down 2D navigation scene. The round purple robot moves through the maze, avoids all black wall obstacles, and reaches the blue square goal on the right. Keep the same simple white background, black walls, purple circular robot, and blue square target. The robot should move smoothly and must not pass through obstacles.
 ```
 
 For DreamZero transform keys, use the same simple state/action convention as
@@ -429,7 +429,7 @@ context frames, and runs a text/image-conditioned Wan video prediction. Default
 text prompt:
 
 ```text
-Move the robot into the target region while avoiding obstacles.
+A top-down 2D navigation scene. The round purple robot moves through the maze, avoids all black wall obstacles, and reaches the blue square goal on the right. Keep the same simple white background, black walls, purple circular robot, and blue square target. The robot should move smoothly and must not pass through obstacles.
 ```
 
 Current smoke defaults:
