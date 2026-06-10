@@ -1,0 +1,214 @@
+config_version: 1
+cluster: baidu_a800
+num_gpus: 8
+image: ai-base:ubuntu22.04-sim5.0.0-lab_MD2.2.1-ray2.52.0-cu12.8_devel-v1.4
+
+git_workspace:
+  repos:
+    - repo_url: https://gitlab.mondorobotics.com/sysdev/aidev/mondo-ai.git
+      commit_sha: robin_wang/rlinf-dreamzero
+
+pip_packages: []
+pip_directories: []
+py_modules: []
+py_paths: []
+log_folder: logs
+
+os_env_vars:
+  NUM_GPUS: "8"
+  PER_DEVICE_BS: "1"
+  GLOBAL_BATCH_SIZE: "8"
+  MAX_STEPS: "2000"
+  SAVE_INTERVAL: "500"
+  LOG_INTERVAL: "1"
+  RLINF_CONFIG_NAME: kinder_motion2d_sft_dreamzero_5b_full_10eps
+  RLINF_DATALOADER_NUM_WORKERS: "2"
+  RLINF_PREFETCH_FACTOR: "2"
+  RLINF_SAVE_FULL_MODEL_WEIGHTS: "false"
+  RLINF_TARGET_VIDEO_HEIGHT: "160"
+  RLINF_TARGET_VIDEO_WIDTH: "320"
+  RLINF_ACTION_HORIZON: "8"
+  RLINF_NUM_ACTION_PER_BLOCK: "8"
+  RLINF_VIDEO_BACKEND: pyav
+  NO_ALBUMENTATIONS_UPDATE: "1"
+  HYDRA_FULL_ERROR: "1"
+  RLINF_EXPERIMENT_NAME: rlinf_dreamzero_kinder_motion2d_shortchunk8_full_all_sft_2000step
+  RLINF_OUTPUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_kinder_motion2d_shortchunk8_full_all_sft_2000step
+  RLINF_LOGGER_BACKENDS: '[tensorboard,wandb]'
+  RLINF_WANDB_PROJECT: dreamzero
+  DREAMZERO_PATH: third_party/dreamzero
+  KINDER_MOTION2D_DATA_ROOT: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all
+  DREAMZERO_METADATA_JSON: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all/metadata.json
+  WANDB_MODE: online
+  WANDB_ENTITY: "qweiw-University of Michigan"
+  WANDB_API_KEY: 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
+  HF_HUB_OFFLINE: "1"
+  FLASH_ATTN_WHEELHOUSE: /data/nas_ray/home/robin_wang/dream-zero/wheels/flash-attn
+  WAN22_CKPT_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.2-TI2V-5B
+  IMAGE_ENCODER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.1-I2V-14B-480P
+  TOKENIZER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/umt5-xxl
+
+tasks:
+  - name: rlinf-dreamzero-kinder-motion2d-shortchunk8-full-all-sft-2000step
+    type: shell
+    num_gpus: 8
+    timeout: 86400
+    cmd: |
+      bash -lc '
+        set -euo pipefail
+
+        echo "Job workspace=$(pwd)"
+        if [ -d "rlinf" ] && [ -f "examples/sft/train_vla_sft.py" ]; then
+          export RLINF_ROOT="$(pwd)"
+        else
+          candidate="$(find . -maxdepth 2 -type f -path "*/examples/sft/train_vla_sft.py" | head -n 1 || true)"
+          if [ -z "$candidate" ]; then
+            echo "ERROR: cannot find RLinf repo root under workspace: $(pwd)" >&2
+            ls -la >&2
+            find . -maxdepth 3 -type d -name rlinf -print >&2 || true
+            exit 1
+          fi
+          export RLINF_ROOT="$(cd "$(dirname "$candidate")/../.." && pwd)"
+        fi
+
+        cd "$RLINF_ROOT"
+        echo "RLINF_ROOT=$RLINF_ROOT"
+
+        if [ "${DREAMZERO_PATH#/}" = "$DREAMZERO_PATH" ]; then
+          export DREAMZERO_PATH="$RLINF_ROOT/$DREAMZERO_PATH"
+        fi
+        echo "DREAMZERO_PATH=$DREAMZERO_PATH"
+
+        export WAN22_TEXT_ENCODER_PATH="$WAN22_CKPT_DIR/models_t5_umt5-xxl-enc-bf16.pth"
+        export WAN22_VAE_PATH="$WAN22_CKPT_DIR/Wan2.2_VAE.pth"
+        export IMAGE_ENCODER_PATH="$IMAGE_ENCODER_DIR/models_clip_open-clip-xlm-roberta-large-vit-huge-14.pth"
+
+        require_dir() {
+          if [ ! -d "$1" ]; then
+            echo "ERROR: missing directory for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_nonempty_dir() {
+          require_dir "$1" "$2"
+          if [ -z "$(ls -A "$1" 2>/dev/null)" ]; then
+            echo "ERROR: empty directory for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_file() {
+          if [ ! -f "$1" ]; then
+            echo "ERROR: missing file for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        echo "RLinf DreamZero KinDER Motion2D full-parameter all-data short-chunk8 SFT 2000-step preflight"
+        echo "NUM_GPUS=$NUM_GPUS"
+        echo "PER_DEVICE_BS=$PER_DEVICE_BS"
+        echo "GLOBAL_BATCH_SIZE=$GLOBAL_BATCH_SIZE"
+        echo "MAX_STEPS=$MAX_STEPS"
+        echo "SAVE_INTERVAL=$SAVE_INTERVAL"
+        echo "LOG_INTERVAL=$LOG_INTERVAL"
+        echo "RLINF_CONFIG_NAME=$RLINF_CONFIG_NAME"
+        echo "RLINF_TARGET_VIDEO_HEIGHT=$RLINF_TARGET_VIDEO_HEIGHT"
+        echo "RLINF_TARGET_VIDEO_WIDTH=$RLINF_TARGET_VIDEO_WIDTH"
+        echo "RLINF_ACTION_HORIZON=$RLINF_ACTION_HORIZON"
+        echo "RLINF_NUM_ACTION_PER_BLOCK=$RLINF_NUM_ACTION_PER_BLOCK"
+        echo "RLINF_OUTPUT_ROOT=$RLINF_OUTPUT_ROOT"
+        echo "KINDER_MOTION2D_DATA_ROOT=$KINDER_MOTION2D_DATA_ROOT"
+        echo "DREAMZERO_METADATA_JSON=$DREAMZERO_METADATA_JSON"
+        echo "WAN22_CKPT_DIR=$WAN22_CKPT_DIR"
+        echo "IMAGE_ENCODER_DIR=$IMAGE_ENCODER_DIR"
+        echo "TOKENIZER_DIR=$TOKENIZER_DIR"
+
+        require_dir "$RLINF_ROOT/rlinf" RLINF_ROOT
+        require_file "$RLINF_ROOT/examples/sft/train_vla_sft.py" "RLinf SFT entry"
+        require_file "$DREAMZERO_PATH/configs/rlinf/$RLINF_CONFIG_NAME.yaml" "Motion2D DreamZero config"
+        require_dir "$DREAMZERO_PATH/groot" "bundled DreamZero groot"
+        require_file "$DREAMZERO_PATH/pyproject.toml" "bundled DreamZero pyproject"
+        if [ -d "$DREAMZERO_PATH/third_party/RLinf" ]; then
+          echo "ERROR: bundled DreamZero must not contain nested third_party/RLinf" >&2
+          exit 1
+        fi
+
+        require_nonempty_dir "$KINDER_MOTION2D_DATA_ROOT" KINDER_MOTION2D_DATA_ROOT
+        require_file "$KINDER_MOTION2D_DATA_ROOT/meta/info.json" "Motion2D LeRobot info.json"
+        require_file "$KINDER_MOTION2D_DATA_ROOT/meta/episodes.jsonl" "Motion2D LeRobot episodes.jsonl"
+        require_file "$KINDER_MOTION2D_DATA_ROOT/meta/modality.json" "Motion2D LeRobot modality.json"
+        require_dir "$WAN22_CKPT_DIR" WAN22_CKPT_DIR
+        require_file "$WAN22_TEXT_ENCODER_PATH" "Wan2.2 text encoder"
+        require_file "$WAN22_VAE_PATH" "Wan2.2 VAE"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model.safetensors.index.json" "Wan2.2 DiT index"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model-00001-of-00003.safetensors" "Wan2.2 DiT shard 1"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model-00002-of-00003.safetensors" "Wan2.2 DiT shard 2"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model-00003-of-00003.safetensors" "Wan2.2 DiT shard 3"
+        require_file "$IMAGE_ENCODER_PATH" "Wan2.1 CLIP image encoder"
+        require_nonempty_dir "$TOKENIZER_DIR" TOKENIZER_DIR
+        if ! ls "$FLASH_ATTN_WHEELHOUSE"/flash_attn*.whl >/dev/null 2>&1; then
+          echo "ERROR: flash-attn wheel not found in $FLASH_ATTN_WHEELHOUSE" >&2
+          exit 1
+        fi
+
+        python --version
+        nvidia-smi || true
+        echo "Reusing the existing DreamZero cluster runtime environment"
+        python -m pip install -U pip
+        python -m pip install -e "$DREAMZERO_PATH" --no-deps
+        python -m pip install -r "$DREAMZERO_PATH/requirements-cluster-runtime.txt"
+        python "$DREAMZERO_PATH/scripts/cluster/verify_cluster_runtime.py"
+        python -m pip install -e "$RLINF_ROOT" --no-deps
+        python -m pip install -r "$DREAMZERO_PATH/requirements-rlinf-dreamzero-runtime.txt"
+        python -m pip install --no-index --no-deps --find-links "$FLASH_ATTN_WHEELHOUSE" flash-attn
+
+        export EMBODIED_PATH="$RLINF_ROOT/examples/sft"
+        export REPO_PATH="$RLINF_ROOT"
+        export PYTHONPATH="$RLINF_ROOT:$DREAMZERO_PATH:${PYTHONPATH:-}"
+
+        mkdir -p "$RLINF_OUTPUT_ROOT" "$(dirname "$DREAMZERO_METADATA_JSON")"
+        echo "Generating DreamZero KinDER Motion2D metadata: $DREAMZERO_METADATA_JSON"
+        python toolkits/lerobot/generate_dreamzero_metadata.py \
+          --preset kinder_motion2d \
+          --dataset-root "$KINDER_MOTION2D_DATA_ROOT" \
+          --output-metadata "$DREAMZERO_METADATA_JSON"
+
+        python -c "import json, sys; from pathlib import Path; p=Path(sys.argv[1]); m=json.loads(p.read_text()); (\"kinder_motion2d\" in m) or (_ for _ in ()).throw(SystemExit(\"ERROR: kinder_motion2d missing from %s; keys=%s\" % (p, list(m)))); print(\"DreamZero KinDER Motion2D metadata OK\")" "$DREAMZERO_METADATA_JSON"
+        python -c "import json, sys; from pathlib import Path; p=Path(sys.argv[1]); h=int(sys.argv[2]); w=int(sys.argv[3]); m=json.loads(p.read_text()); entry=m[\"kinder_motion2d\"][\"modalities\"][\"video\"][\"image\"]; resolution=entry.get(\"resolution\"); expected=[w, h]; legacy=[h, w]; print(\"DreamZero KinDER Motion2D metadata video resolution=%s expected=%s\" % (resolution, expected)); (entry.__setitem__(\"resolution\", expected), p.write_text(json.dumps(m, indent=2) + \"\\n\"), print(\"Rewrote legacy height-width metadata resolution to width-height for Groot VideoToTensor\")) if resolution == legacy else (None if resolution == expected else (_ for _ in ()).throw(SystemExit(\"ERROR: metadata video.image.resolution=%s; expected %s for Groot VideoToTensor\" % (resolution, expected))))" "$DREAMZERO_METADATA_JSON" "$RLINF_TARGET_VIDEO_HEIGHT" "$RLINF_TARGET_VIDEO_WIDTH"
+
+        python -c "import importlib; modules=(\"rlinf\", \"groot\", \"rlinf.data.datasets.dreamzero.data_transforms.kinder_motion2d\", \"rlinf.models.embodiment.dreamzero\"); [importlib.import_module(m) for m in modules]; print(\"RLinf DreamZero KinDER Motion2D runtime imports OK\")"
+
+        python examples/sft/train_vla_sft.py \
+          --config-path "$DREAMZERO_PATH/configs/rlinf" \
+          --config-name "$RLINF_CONFIG_NAME" \
+          runner.logger.log_path="$RLINF_OUTPUT_ROOT" \
+          runner.logger.project_name="$RLINF_WANDB_PROJECT" \
+          runner.logger.experiment_name="$RLINF_EXPERIMENT_NAME" \
+          runner.logger.logger_backends="$RLINF_LOGGER_BACKENDS" \
+          runner.max_steps="$MAX_STEPS" \
+          runner.save_interval="$SAVE_INTERVAL" \
+          runner.log_interval="$LOG_INTERVAL" \
+          data.train_data_paths="$KINDER_MOTION2D_DATA_ROOT" \
+          data.num_workers="$RLINF_DATALOADER_NUM_WORKERS" \
+          data.prefetch_factor="$RLINF_PREFETCH_FACTOR" \
+          data.video_backend="$RLINF_VIDEO_BACKEND" \
+          actor.micro_batch_size="$PER_DEVICE_BS" \
+          actor.global_batch_size="$GLOBAL_BATCH_SIZE" \
+          actor.model.tokenizer_path="$TOKENIZER_DIR" \
+          actor.model.diffusion_model_pretrained_path="$WAN22_CKPT_DIR" \
+          actor.model.text_encoder_pretrained_path="$WAN22_TEXT_ENCODER_PATH" \
+          actor.model.image_encoder_pretrained_path="$IMAGE_ENCODER_PATH" \
+          actor.model.vae_pretrained_path="$WAN22_VAE_PATH" \
+          actor.model.metadata_json_path="$DREAMZERO_METADATA_JSON" \
+          actor.model.target_video_height="$RLINF_TARGET_VIDEO_HEIGHT" \
+          actor.model.target_video_width="$RLINF_TARGET_VIDEO_WIDTH" \
+          actor.model.action_horizon="$RLINF_ACTION_HORIZON" \
+          actor.model.num_action_per_block="$RLINF_NUM_ACTION_PER_BLOCK" \
+          actor.model.action_head_cfg.config.action_horizon="$RLINF_ACTION_HORIZON" \
+          actor.model.action_head_cfg.config.diffusion_model_cfg.num_action_per_block="$RLINF_NUM_ACTION_PER_BLOCK" \
+          actor.model.is_lora=false \
+          actor.model.action_head_cfg.config.train_architecture=full \
+          actor.optim.total_training_steps="$MAX_STEPS" \
+          actor.fsdp_config.save_full_model_weights="$RLINF_SAVE_FULL_MODEL_WEIGHTS"
+      '

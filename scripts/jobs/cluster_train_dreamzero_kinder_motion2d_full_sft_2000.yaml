@@ -38,6 +38,7 @@ os_env_vars:
   KINDER_MOTION2D_DATA_ROOT: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all
   DREAMZERO_METADATA_JSON: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all/metadata.json
   WANDB_MODE: online
+  WANDB_ENTITY: "qweiw-University of Michigan"
   WANDB_API_KEY: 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
   HF_HUB_OFFLINE: "1"
   FLASH_ATTN_WHEELHOUSE: /data/nas_ray/home/robin_wang/dream-zero/wheels/flash-attn
