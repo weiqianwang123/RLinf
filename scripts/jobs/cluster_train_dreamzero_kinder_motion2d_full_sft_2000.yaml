@@ -32,12 +32,13 @@ os_env_vars:
   HYDRA_FULL_ERROR: "1"
   RLINF_EXPERIMENT_NAME: rlinf_dreamzero_kinder_motion2d_full_all_sft_2000step
   RLINF_OUTPUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_kinder_motion2d_full_all_sft_2000step
-  RLINF_LOGGER_BACKENDS: '[tensorboard]'
+  RLINF_LOGGER_BACKENDS: '[tensorboard,wandb]'
   RLINF_WANDB_PROJECT: dreamzero
   DREAMZERO_PATH: third_party/dreamzero
   KINDER_MOTION2D_DATA_ROOT: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all
   DREAMZERO_METADATA_JSON: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all/metadata.json
-  WANDB_MODE: offline
+  WANDB_MODE: online
+  WANDB_API_KEY: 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
   HF_HUB_OFFLINE: "1"
   FLASH_ATTN_WHEELHOUSE: /data/nas_ray/home/robin_wang/dream-zero/wheels/flash-attn
   WAN22_CKPT_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.2-TI2V-5B
