@@ -535,6 +535,170 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
+def _reset_action_head_runtime(model: torch.nn.Module) -> None:
+    if hasattr(model, "action_head"):
+        model.action_head.language = None
+        model.action_head.current_start_frame = 0
+
+
+def _intervention_token_indices(
+    values: torch.Tensor,
+    fraction: float,
+) -> tuple[list[int], list[int]]:
+    values = values.float().flatten()
+    if values.numel() < 2:
+        return [], []
+    fraction = float(np.clip(fraction, 1.0 / float(values.numel()), 1.0))
+    k = max(1, min(values.numel(), int(round(values.numel() * fraction))))
+    high = torch.topk(values, k=k).indices.cpu().tolist()
+    low = torch.topk(-values, k=k).indices.cpu().tolist()
+    return high, low
+
+
+def _run_token_intervention(
+    model: torch.nn.Module,
+    args: argparse.Namespace,
+    env_obs: dict[str, Any],
+    baseline_action: np.ndarray,
+    heat_record: dict[str, Any],
+    token_indices: list[int],
+) -> float:
+    if not token_indices:
+        return 0.0
+    _configure_attention(
+        model,
+        args,
+        collector=None,
+        intervention={
+            "mode": args.attention_intervention,
+            "token_indices": token_indices,
+            "layer": heat_record.get("layer"),
+            "denoise_index": heat_record.get("denoise_index"),
+        },
+    )
+    _reset_action_head_runtime(model)
+    pred_actions, _ = model.predict_action_batch(
+        env_obs,
+        mode="eval",
+        return_video_pred=False,
+        return_attention_debug=False,
+    )
+    _configure_attention(model, args, collector=None, intervention=None)
+    _reset_action_head_runtime(model)
+    return float(np.linalg.norm(np.asarray(pred_actions[0, 0]) - baseline_action))
+
+
+def _candidate_attention_heads(
+    head_vectors: torch.Tensor,
+    head_stats_rows: list[dict[str, Any]],
+    top_k: int,
+) -> list[int]:
+    scores = {
+        int(row["head"]): float(row.get("head_score", float("-inf")))
+        for row in head_stats_rows
+        if row.get("head") is not None
+    }
+    heads = list(range(int(head_vectors.shape[0])))
+    heads.sort(key=lambda head: scores.get(head, float("-inf")), reverse=True)
+    if top_k > 0:
+        heads = heads[: min(top_k, len(heads))]
+    return heads
+
+
+def _run_causal_head_selection(
+    model: torch.nn.Module,
+    args: argparse.Namespace,
+    env_obs: dict[str, Any],
+    baseline_action: np.ndarray,
+    heat_record: dict[str, Any] | None,
+    head_stats_rows: list[dict[str, Any]],
+) -> tuple[int | None, dict[str, Any]]:
+    if (
+        not args.attention_causal_head_select
+        or args.attention_intervention == "none"
+        or heat_record is None
+    ):
+        return None, {}
+    head_vectors = _attention_record_to_head_vectors(heat_record)
+    if head_vectors is None:
+        return None, {}
+
+    candidate_heads = _candidate_attention_heads(
+        head_vectors,
+        head_stats_rows,
+        args.attention_causal_top_k_heads,
+    )
+    rows_by_head = {
+        int(row["head"]): row
+        for row in head_stats_rows
+        if row.get("head") is not None
+    }
+    best_head: int | None = None
+    best_delta = float("-inf")
+    best_summary: dict[str, Any] = {}
+
+    for candidate_rank, head_index in enumerate(candidate_heads):
+        values = head_vectors[head_index]
+        high, low = _intervention_token_indices(
+            values,
+            args.attention_causal_token_fraction,
+        )
+        if not high:
+            continue
+        high_delta = _run_token_intervention(
+            model,
+            args,
+            env_obs,
+            baseline_action,
+            heat_record,
+            high,
+        )
+        low_delta: float | None = None
+        ratio: float | None = None
+        if args.attention_causal_include_low and low:
+            low_delta = _run_token_intervention(
+                model,
+                args,
+                env_obs,
+                baseline_action,
+                heat_record,
+                low,
+            )
+            ratio = float(high_delta / (low_delta + 1e-8))
+
+        row = rows_by_head.get(head_index)
+        row_update: dict[str, Any] = {
+            "causal_candidate_rank": candidate_rank,
+            "causal_token_fraction": float(args.attention_causal_token_fraction),
+            "causal_token_count": len(high),
+            "delta_action_high_attention": high_delta,
+            "delta_action_low_attention": low_delta,
+            "intervention_ratio": ratio,
+            "intervention_mode": args.attention_intervention,
+        }
+        if row is not None:
+            row.update(row_update)
+
+        if high_delta > best_delta:
+            best_delta = high_delta
+            best_head = head_index
+            best_summary = {
+                "intervention_head": int(head_index),
+                "delta_action_high_attention": high_delta,
+                "delta_action_low_attention": low_delta,
+                "intervention_ratio": ratio,
+                "intervention_token_count": len(high),
+                "causal_candidate_rank": candidate_rank,
+                "causal_head_candidate_count": len(candidate_heads),
+            }
+
+    for row in head_stats_rows:
+        row["causal_selected_head"] = (
+            best_head is not None and row.get("head") == best_head
+        )
+    return best_head, best_summary
+
+
 def _add_path(path: Path) -> None:
     if path.is_dir() and str(path) not in sys.path:
         sys.path.insert(0, str(path))
@@ -855,6 +1019,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--attention-drop-top-left-patches", type=int, default=int(os.getenv("ATTENTION_DROP_TOP_LEFT_PATCHES", "0")))
     parser.add_argument("--attention-temporal-mode", choices=["current", "last", "mean"], default=os.getenv("ATTENTION_TEMPORAL_MODE", "current"))
     parser.add_argument("--attention-intervention", choices=["none", "zero", "shuffle"], default=os.getenv("ATTENTION_INTERVENTION", "none"))
+    parser.add_argument("--attention-causal-head-select", action="store_true", default=_parse_bool_env("ATTENTION_CAUSAL_HEAD_SELECT"))
+    parser.add_argument("--attention-causal-top-k-heads", type=int, default=int(os.getenv("ATTENTION_CAUSAL_TOP_K_HEADS", "0")))
+    parser.add_argument("--attention-causal-token-fraction", type=float, default=float(os.getenv("ATTENTION_CAUSAL_TOKEN_FRACTION", "0.1")))
+    parser.add_argument("--attention-causal-include-low", action="store_true", default=_parse_bool_env("ATTENTION_CAUSAL_INCLUDE_LOW"))
     return parser.parse_args()
 
 
@@ -1085,44 +1253,27 @@ def _run_intervention(
         values = head_vectors.mean(dim=0)
     if values.numel() < 2:
         return {}
-    k = max(1, int(values.numel() * 0.1))
-    high = torch.topk(values, k=k).indices.cpu().tolist()
-    low = torch.topk(-values, k=k).indices.cpu().tolist()
-    layer = heat_record.get("layer")
-    denoise_index = heat_record.get("denoise_index")
+    high, low = _intervention_token_indices(
+        values,
+        args.attention_causal_token_fraction,
+    )
     deltas: dict[str, float] = {}
     for name, indices in (("high", high), ("low", low)):
-        _configure_attention(
+        delta = _run_token_intervention(
             model,
             args,
-            collector=None,
-            intervention={
-                "mode": args.attention_intervention,
-                "token_indices": indices,
-                "layer": layer,
-                "denoise_index": denoise_index,
-            },
-        )
-        if hasattr(model, "action_head"):
-            model.action_head.language = None
-            model.action_head.current_start_frame = 0
-        pred_actions, _ = model.predict_action_batch(
             env_obs,
-            mode="eval",
-            return_video_pred=False,
-            return_attention_debug=False,
+            baseline_action,
+            heat_record,
+            indices,
         )
-        delta = float(np.linalg.norm(np.asarray(pred_actions[0, 0]) - baseline_action))
         deltas[f"delta_action_{name}_attention"] = delta
         if head_index is not None:
             deltas["intervention_head"] = int(head_index)
-    _configure_attention(model, args, collector=None, intervention=None)
-    if hasattr(model, "action_head"):
-        model.action_head.language = None
-        model.action_head.current_start_frame = 0
     low_delta = deltas.get("delta_action_low_attention", 0.0)
     high_delta = deltas.get("delta_action_high_attention", 0.0)
     deltas["intervention_ratio"] = float(high_delta / (low_delta + 1e-8))
+    deltas["intervention_token_count"] = len(high)
     return deltas
 
 
@@ -1187,9 +1338,7 @@ def _run_episode(
                 "states": state[None, :],
                 "task_descriptions": [args.prompt],
             }
-            if hasattr(model, "action_head"):
-                model.action_head.language = None
-                model.action_head.current_start_frame = 0
+            _reset_action_head_runtime(model)
             attention_collector: list[dict[str, Any]] | None = [] if args.attention_debug else None
             _configure_attention(model, args, collector=attention_collector)
             pred_actions, result = model.predict_action_batch(
@@ -1238,8 +1387,24 @@ def _run_episode(
                 eval_seed,
                 step,
             )
+            causal_head, causal_summary = _run_causal_head_selection(
+                model,
+                args,
+                env_obs,
+                baseline_action=raw_action,
+                heat_record=selected_record,
+                head_stats_rows=step_head_stats,
+            )
+            if causal_head is not None:
+                selected_head = causal_head
+                selected_head_source = "causal_delta"
+            elif args.attention_head_select == "best_non_sink":
+                selected_head = best_head
+                selected_head_source = "best_non_sink"
+            else:
+                selected_head = None
+                selected_head_source = args.attention_head_select
             head_stats_rows.extend(step_head_stats)
-            selected_head = best_head if args.attention_head_select == "best_non_sink" else None
             heatmap = _attention_record_to_heatmap(
                 selected_record,
                 args.image_height,
@@ -1262,21 +1427,28 @@ def _run_episode(
                         "denoise_index": selected_record.get("denoise_index") if selected_record else None,
                         "denoise_label": selected_record.get("denoise_label") if selected_record else None,
                         "selected_head": selected_head,
+                        "selected_head_source": selected_head_source,
                         "attention_head_select": args.attention_head_select,
+                        "attention_causal_head_select": bool(args.attention_causal_head_select),
+                        "attention_causal_top_k_heads": int(args.attention_causal_top_k_heads),
+                        "attention_causal_token_fraction": float(args.attention_causal_token_fraction),
                         "attention_map_mode": args.attention_map_mode,
                         "attention_drop_top_left_patches": args.attention_drop_top_left_patches,
                     }
                 )
-                stats.update(
-                    _run_intervention(
-                        model,
-                        args,
-                        env_obs,
-                        baseline_action=raw_action,
-                        heat_record=selected_record,
-                        head_index=selected_head,
+                if causal_summary:
+                    stats.update(causal_summary)
+                else:
+                    stats.update(
+                        _run_intervention(
+                            model,
+                            args,
+                            env_obs,
+                            baseline_action=raw_action,
+                            heat_record=selected_record,
+                            head_index=selected_head,
+                        )
                     )
-                )
                 attention_stats_rows.append(stats)
             _configure_attention(model, args, collector=None)
 
@@ -1310,6 +1482,18 @@ def _run_episode(
                         attention_by_layer_frames.append(layer_grid)
                     if denoise_grid is not None:
                         attention_by_denoise_frames.append(denoise_grid)
+            selected_head_stats = (
+                next(
+                    (
+                        row
+                        for row in step_head_stats
+                        if row.get("head") == selected_head
+                    ),
+                    None,
+                )
+                if selected_head is not None
+                else None
+            )
             step_records.append(
                 {
                     "step": step,
@@ -1319,18 +1503,9 @@ def _run_episode(
                     "action": action.astype(float).tolist(),
                     "geometry": _geometry_summary(geometry),
                     "selected_attention_head": selected_head,
-                    "selected_attention_head_stats": (
-                        next(
-                            (
-                                row
-                                for row in step_head_stats
-                                if row.get("head") == selected_head
-                            ),
-                            None,
-                        )
-                        if selected_head is not None
-                        else None
-                    ),
+                    "selected_attention_head_source": selected_head_source,
+                    "selected_attention_head_stats": selected_head_stats,
+                    "causal_attention_summary": causal_summary or None,
                     "attention_records": _safe_attention_for_json(step_attention_records),
                 }
             )
@@ -1422,6 +1597,10 @@ def _run_episode(
         "attention_drop_top_left_patches": args.attention_drop_top_left_patches,
         "attention_temporal_mode": args.attention_temporal_mode,
         "attention_intervention": args.attention_intervention,
+        "attention_causal_head_select": bool(args.attention_causal_head_select),
+        "attention_causal_top_k_heads": int(args.attention_causal_top_k_heads),
+        "attention_causal_token_fraction": float(args.attention_causal_token_fraction),
+        "attention_causal_include_low": bool(args.attention_causal_include_low),
         "save_prediction_videos": bool(args.save_prediction_videos),
         "prediction_videos": prediction_video_paths,
         "steps": step_records,
