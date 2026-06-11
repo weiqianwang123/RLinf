@@ -304,6 +304,8 @@ class DreamZeroPolicy(VLA, BasePolicy):
         }
         if kwargs.get("return_video_pred", False) and "video_pred" in model_pred:
             result["video_pred"] = model_pred["video_pred"].detach()
+        if kwargs.get("return_attention_debug", False) and "attention_debug" in model_pred:
+            result["attention_debug"] = model_pred["attention_debug"]
         return actions, result
 
     def forward(self, forward_type=ForwardType.DEFAULT, **kwargs):

@@ -221,6 +221,143 @@ class CausalWanSelfAttention(nn.Module):
         self.norm_k = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
         self.attn = AttentionModule(num_heads=self.num_heads, head_dim=self.head_dim)
         self.causal_attn = AttentionModule(num_heads=self.num_heads, head_dim=self.head_dim, causal=True)
+        self._debug_attention_enabled = False
+        self._debug_attention_collector = None
+        self._debug_layer_index = None
+        self._debug_selected_layers = None
+        self._debug_selected_denoise_indices = None
+        self._debug_denoise_index = None
+        self._debug_denoise_label = None
+        self._debug_prompt_index = 0
+        self._debug_head_agg = "mean"
+        self._debug_action_mode = "first"
+        self._debug_intervention = None
+
+    def _debug_record_action_video_attention(
+        self,
+        action_query: torch.Tensor,
+        video_key: torch.Tensor,
+        current_start_frame: int,
+        action_register_length: int,
+    ) -> None:
+        """Record action-token rows to video-token columns without changing flash attention.
+
+        The normal model path still uses the configured fused attention module. In
+        debug mode we recompute the small diagnostic matrix from the post-RoPE Q/K
+        tensors used by that fused call. ``video_key`` is the KV cache before action
+        keys are appended, so columns are video tokens only.
+        """
+        if not self._debug_attention_enabled:
+            return
+        if self._debug_attention_collector is None:
+            return
+        if self._debug_prompt_index != 0:
+            return
+        if (
+            self._debug_selected_layers is not None
+            and self._debug_layer_index not in self._debug_selected_layers
+        ):
+            return
+        if (
+            self._debug_selected_denoise_indices is not None
+            and self._debug_denoise_index not in self._debug_selected_denoise_indices
+        ):
+            return
+
+        with torch.no_grad():
+            q = action_query.float()
+            k = video_key.float()
+            scores = torch.einsum("bqhd,bkhd->bhqk", q, k) / math.sqrt(self.head_dim)
+            attn = torch.softmax(scores, dim=-1)
+            if self._debug_head_agg == "mean":
+                attn = attn.mean(dim=1)
+                num_heads = self.num_heads
+            else:
+                num_heads = self.num_heads
+
+            # Keep CPU tensors only; attention debug must not pin GPU memory.
+            attn = attn[0].detach().cpu()
+            action_mode = self._debug_action_mode
+            if self._debug_head_agg == "mean":
+                if action_mode == "first":
+                    attn = attn[0]
+                elif action_mode == "mean":
+                    attn = attn.mean(dim=0)
+                elif action_mode == "all":
+                    pass
+                else:
+                    raise ValueError(f"Unknown action attention mode: {action_mode}")
+            else:
+                if action_mode == "first":
+                    attn = attn[:, 0]
+                elif action_mode == "mean":
+                    attn = attn.mean(dim=1)
+                elif action_mode == "all":
+                    pass
+                else:
+                    raise ValueError(f"Unknown action attention mode: {action_mode}")
+
+            chunk_size = action_register_length // (
+                self.num_action_per_block + self.num_state_per_block
+            )
+            self._debug_attention_collector.append(
+                {
+                    "attention": attn,
+                    "layer": self._debug_layer_index,
+                    "denoise_index": self._debug_denoise_index,
+                    "denoise_label": self._debug_denoise_label,
+                    "prompt_index": self._debug_prompt_index,
+                    "source": "self_attention_action_to_video",
+                    "num_heads": num_heads,
+                    "head_agg": self._debug_head_agg,
+                    "action_mode": action_mode,
+                    "num_video_tokens": int(video_key.shape[1]),
+                    "frame_seqlen": int(self.frame_seqlen),
+                    "num_frame_per_block": int(self.num_frame_per_block),
+                    "patch_grid_h": None,
+                    "patch_grid_w": None,
+                    "current_start_frame": int(current_start_frame),
+                    "action_register_length": int(action_register_length),
+                    "action_horizon": int(chunk_size * self.num_action_per_block),
+                    "state_horizon": int(chunk_size * self.num_state_per_block),
+                    "max_attention_size": int(self.max_attention_size),
+                }
+            )
+
+    def _debug_apply_video_token_intervention(
+        self,
+        video_key: torch.Tensor,
+        video_value: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        intervention = self._debug_intervention
+        if not intervention:
+            return video_key, video_value
+        if intervention.get("layer") != self._debug_layer_index:
+            return video_key, video_value
+        if intervention.get("denoise_index") != self._debug_denoise_index:
+            return video_key, video_value
+        token_indices = intervention.get("token_indices")
+        if not token_indices:
+            return video_key, video_value
+
+        indices = torch.as_tensor(token_indices, device=video_key.device, dtype=torch.long)
+        indices = indices[(indices >= 0) & (indices < video_key.shape[1])]
+        if indices.numel() == 0:
+            return video_key, video_value
+
+        mode = intervention.get("mode", "zero")
+        video_key = video_key.clone()
+        video_value = video_value.clone()
+        if mode == "zero":
+            video_key[:, indices] = 0
+            video_value[:, indices] = 0
+        elif mode == "shuffle":
+            flipped = torch.flip(indices, dims=[0])
+            video_key[:, indices] = video_key[:, flipped]
+            video_value[:, indices] = video_value[:, flipped]
+        else:
+            raise ValueError(f"Unknown attention intervention mode: {mode}")
+        return video_key, video_value
 
     def _visualize_attention_mask(self, total_len, first_image_len, image_blocks_len, 
                                    action_len, state_len, num_image_blocks, 
@@ -1073,6 +1210,13 @@ class CausalWanSelfAttention(nn.Module):
             new_v = new_v[:, -self.max_attention_size:]
 
             if action_register_length is not None:
+                self._debug_record_action_video_attention(
+                    action_query=roped_action_query,
+                    video_key=new_k,
+                    current_start_frame=current_start_frame,
+                    action_register_length=action_register_length,
+                )
+                new_k, new_v = self._debug_apply_video_token_intervention(new_k, new_v)
                 x = self.attn(
                     torch.cat([roped_query, roped_action_query], dim=1),
                     torch.cat([new_k, roped_action_key], dim=1),

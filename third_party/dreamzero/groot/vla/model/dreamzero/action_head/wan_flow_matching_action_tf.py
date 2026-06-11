@@ -930,6 +930,64 @@ class WANPolicyHead(ActionHead):
                 text_inputs.append((data["text_negative"], data["text_attention_mask_negative"]))
         return text_inputs
 
+    def _iter_debug_self_attn_modules(self):
+        model = getattr(self, "model", None)
+        blocks = getattr(model, "blocks", None)
+        if blocks is None:
+            return
+        for layer_index, block in enumerate(blocks):
+            self_attn = getattr(block, "self_attn", None)
+            if self_attn is None:
+                continue
+            self_attn._debug_layer_index = layer_index
+            yield self_attn
+
+    def configure_attention_debug(
+        self,
+        *,
+        enabled: bool,
+        collector=None,
+        selected_layers=None,
+        selected_denoise_indices=None,
+        action_mode: str = "first",
+        head_agg: str = "mean",
+        intervention=None,
+    ) -> None:
+        """Configure optional action-to-video self-attention diagnostics."""
+        self.attention_debug_records = collector
+        self.attention_debug_enabled = bool(enabled)
+        for self_attn in self._iter_debug_self_attn_modules() or []:
+            self_attn._debug_attention_enabled = bool(enabled)
+            self_attn._debug_attention_collector = collector
+            self_attn._debug_selected_layers = (
+                set(selected_layers) if selected_layers is not None else None
+            )
+            self_attn._debug_selected_denoise_indices = (
+                set(selected_denoise_indices)
+                if selected_denoise_indices is not None
+                else None
+            )
+            self_attn._debug_action_mode = action_mode
+            self_attn._debug_head_agg = head_agg
+            self_attn._debug_intervention = intervention
+
+    def _set_attention_debug_runtime(
+        self,
+        *,
+        denoise_index=None,
+        denoise_label=None,
+        prompt_index=None,
+    ) -> None:
+        if not getattr(self, "attention_debug_enabled", False):
+            return
+        for self_attn in self._iter_debug_self_attn_modules() or []:
+            if denoise_index is not None:
+                self_attn._debug_denoise_index = denoise_index
+            if denoise_label is not None:
+                self_attn._debug_denoise_label = denoise_label
+            if prompt_index is not None:
+                self_attn._debug_prompt_index = prompt_index
+
 
     def _run_diffusion_steps(
         self,
@@ -949,6 +1007,7 @@ class WANPolicyHead(ActionHead):
     ) -> list[tuple[torch.Tensor, torch.Tensor]]:
         predictions = []
         for index, prompt_emb in enumerate(context):
+            self._set_attention_debug_runtime(prompt_index=index)
             kv_cache = kv_caches[index]
             crossattn_cache = crossattn_caches[index]
             if not kv_cache_metadata["update_kv_cache"] and self.trt_engine is not None:
@@ -1331,6 +1390,18 @@ class WANPolicyHead(ActionHead):
             should_run_model = self.should_run_model(index, current_timestep, prev_predictions)
             if should_run_model:
                 dit_compute_steps += 1
+                if index == 0:
+                    denoise_label = "early"
+                elif index == len(sample_scheduler.timesteps) - 1:
+                    denoise_label = "final"
+                elif index == len(sample_scheduler.timesteps) // 2:
+                    denoise_label = "mid"
+                else:
+                    denoise_label = str(index)
+                self._set_attention_debug_runtime(
+                    denoise_index=index,
+                    denoise_label=denoise_label,
+                )
                 if self.current_start_frame + self.num_frame_per_block <= self.ys.shape[2]:
                     y = self.ys[:, :, self.current_start_frame : self.current_start_frame + self.num_frame_per_block]
                 else:
@@ -1417,7 +1488,10 @@ class WANPolicyHead(ActionHead):
                   f"DIT Compute Steps {dit_compute_steps} steps, "
                   f"Scheduler {scheduler_time:.2f} seconds")
 
-        return BatchFeature(data={"action_pred": latents_action, "video_pred": output.transpose(1, 2)})
+        result = {"action_pred": latents_action, "video_pred": output.transpose(1, 2)}
+        if getattr(self, "attention_debug_records", None) is not None:
+            result["attention_debug"] = list(self.attention_debug_records)
+        return BatchFeature(data=result)
     
     def cache_predict_order1(self, current_timestep, timestep_1, f1, timestep_2, f2):
         h_curr = current_timestep - timestep_1

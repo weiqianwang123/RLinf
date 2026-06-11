@@ -31,6 +31,8 @@ os_env_vars:
   KINDER_DEMO_ROOT: /data/nas_ray/home/robin_wang/kindergarden/demos
   KINDER_DEMO_PATH: ""
   KINDER_DEMO_SELECTION: first
+  KINDER_ENV_ID: kinder/Motion2D-p0-v0
+  KINDER_EVAL_SEED: "0"
   MOTION2D_PASSAGE: "0"
   KINDER_PROMPT: A top-down 2D navigation scene. The round purple robot moves through the maze, avoids all black wall obstacles, and reaches the blue square goal on the right. Keep the same simple white background, black walls, purple circular robot, and blue square target. The robot should move smoothly and must not pass through obstacles.
   IMAGE_HEIGHT: "160"
@@ -40,9 +42,16 @@ os_env_vars:
   MAX_ENV_STEPS: "80"
   OUTPUT_FPS: "10"
   OUT_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_p0_policy_rollout_100step
-  SAVE_PREDICTION_VIDEOS: "1"
+  SAVE_COMPOSITE_VIDEO: "1"
+  SAVE_PREDICTION_VIDEOS: "0"
   PREDICTION_VIDEO_EVERY: "1"
   PREDICTION_VIDEO_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_p0_policy_rollout_100step/prediction_videos
+  ATTENTION_DEBUG: "0"
+  ATTENTION_LAYERS: first,mid,last
+  ATTENTION_DENOISE_STEPS: early,mid,final
+  ATTENTION_ACTION_MODE: first
+  ATTENTION_HEAD_AGG: mean
+  ATTENTION_INTERVENTION: none
   WANDB_MODE: offline
   HF_HUB_OFFLINE: "1"
   DREAMZERO_DISABLE_TORCH_COMPILE: "1"
@@ -136,6 +145,8 @@ tasks:
         echo "DREAMZERO_METADATA_JSON=$DREAMZERO_METADATA_JSON"
         echo "KINDER_ROOT=$KINDER_ROOT"
         echo "KINDER_DEMO_ROOT=$KINDER_DEMO_ROOT"
+        echo "KINDER_ENV_ID=$KINDER_ENV_ID"
+        echo "KINDER_EVAL_SEED=$KINDER_EVAL_SEED"
         echo "MOTION2D_PASSAGE=$MOTION2D_PASSAGE"
         echo "KINDER_DEMO_SELECTION=$KINDER_DEMO_SELECTION"
         echo "MAX_ENV_STEPS=$MAX_ENV_STEPS"
@@ -158,7 +169,6 @@ tasks:
         require_file "$IMAGE_ENCODER_PATH" "Wan2.1 CLIP image encoder"
         require_nonempty_dir "$TOKENIZER_DIR" TOKENIZER_DIR
         require_nonempty_dir "$KINDER_ROOT" KINDER_ROOT
-        require_nonempty_dir "$KINDER_DEMO_ROOT/Motion2D-p$MOTION2D_PASSAGE" "Motion2D-p${MOTION2D_PASSAGE} demos"
         if ! ls "$FLASH_ATTN_WHEELHOUSE"/flash_attn*.whl >/dev/null 2>&1; then
           echo "ERROR: flash-attn wheel not found in $FLASH_ATTN_WHEELHOUSE" >&2
           exit 1
@@ -215,5 +225,8 @@ tasks:
 
         python -c "import importlib; modules=(\"rlinf\", \"groot\", \"torch\", \"cv2\", \"imageio\", \"kinder\", \"hydra\"); [importlib.import_module(m) for m in modules]; print(\"DreamZero KinDER Motion2D policy eval runtime imports OK\")"
 
-        python "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_policy_rollout.py"
+        python "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_policy_rollout.py" \
+          --env-id "$KINDER_ENV_ID" \
+          --eval-seed "$KINDER_EVAL_SEED" \
+          --save-composite-video
       '

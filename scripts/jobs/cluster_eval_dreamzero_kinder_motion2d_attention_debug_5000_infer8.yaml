@@ -1,0 +1,242 @@
+config_version: 1
+cluster: baidu_a800
+num_gpus: 1
+image: ai-base:ubuntu22.04-sim5.0.0-lab_MD2.2.1-ray2.52.0-cu12.8_devel-v1.4
+
+git_workspace:
+  repos:
+    - repo_url: https://gitlab.mondorobotics.com/sysdev/aidev/mondo-ai.git
+      commit_sha: robin_wang/rlinf-dreamzero
+
+pip_packages: []
+pip_directories: []
+py_modules: []
+py_paths: []
+log_folder: logs
+
+os_env_vars:
+  DREAMZERO_PATH: third_party/dreamzero
+  RLINF_CONFIG_NAME: kinder_motion2d_sft_dreamzero_5b_full_10eps
+  TRAIN_OUTPUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_kinder_motion2d_full_all_sft_5000step
+  CHECKPOINT_STEP: "5000"
+  ACTOR_CKPT_DIR: ""
+  MODEL_WEIGHTS_PATH: ""
+  CONVERTED_WEIGHTS_PATH: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/rlinf_dreamzero_kinder_motion2d_full_all_sft_5000step/converted/global_step_5000_model.pt
+  DREAMZERO_METADATA_JSON: /data/nas_ray/home/robin_wang/dream-zero/data/kinder_motion2d_all/metadata.json
+  WAN22_CKPT_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.2-TI2V-5B
+  IMAGE_ENCODER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/Wan2.1-I2V-14B-480P
+  TOKENIZER_DIR: /data/nas_ray/home/robin_wang/dream-zero/checkpoints/umt5-xxl
+  FLASH_ATTN_WHEELHOUSE: /data/nas_ray/home/robin_wang/dream-zero/wheels/flash-attn
+  KINDER_ROOT: /data/nas_ray/home/robin_wang/kindergarden
+  KINDER_DEMO_ROOT: /data/nas_ray/home/robin_wang/kindergarden/demos
+  KINDER_DEMO_PATH: ""
+  KINDER_DEMO_SELECTION: first
+  KINDER_ENV_ID: ""
+  KINDER_EVAL_SEED: ""
+  MOTION2D_PASSAGE: "0"
+  EVAL_PASSAGES: "0 2 5"
+  EVAL_SEEDS: "333"
+  KINDER_PROMPT: A top-down 2D navigation scene. The round purple robot moves through the maze, avoids all black wall obstacles, and reaches the blue square goal on the right. Keep the same simple white background, black walls, purple circular robot, and blue square target. The robot should move smoothly and must not pass through obstacles.
+  IMAGE_HEIGHT: "160"
+  IMAGE_WIDTH: "320"
+  NUM_CONTEXT_FRAMES: "9"
+  NUM_INFERENCE_STEPS: "8"
+  MAX_ENV_STEPS: "40"
+  OUTPUT_FPS: "10"
+  OUT_ROOT: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_attention_debug_5000step_infer8
+  OUT_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_attention_debug_5000step_infer8
+  SAVE_COMPOSITE_VIDEO: "1"
+  SAVE_PREDICTION_VIDEOS: "0"
+  PREDICTION_VIDEO_EVERY: "1"
+  PREDICTION_VIDEO_DIR: /data/nas_ray/home/robin_wang/dream-zero/eval_outputs/kinder_motion2d_attention_debug_5000step_infer8/prediction_videos
+  ATTENTION_DEBUG: "1"
+  ATTENTION_LAYERS: first,mid,last
+  ATTENTION_DENOISE_STEPS: early,mid,final
+  ATTENTION_ACTION_MODE: first
+  ATTENTION_HEAD_AGG: mean
+  ATTENTION_INTERVENTION: none
+  WANDB_MODE: offline
+  HF_HUB_OFFLINE: "1"
+  DREAMZERO_DISABLE_TORCH_COMPILE: "1"
+  TORCHDYNAMO_DISABLE: "1"
+  NUM_DIT_STEPS: "16"
+  NO_ALBUMENTATIONS_UPDATE: "1"
+  MPLBACKEND: Agg
+  MPLCONFIGDIR: /tmp/matplotlib
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_CACHE_DIR: /data/nas_ray/home/robin_wang/.cache/pip
+
+tasks:
+  - name: dreamzero-kinder-motion2d-attention-debug-5000step-infer8
+    type: shell
+    num_gpus: 1
+    timeout: 14400
+    cmd: |
+      bash -lc '
+        set -euo pipefail
+
+        echo "Job workspace=$(pwd)"
+        if [ -d "rlinf" ] && [ -d "third_party/dreamzero/groot" ]; then
+          export RLINF_ROOT="$(pwd)"
+        else
+          candidate="$(find . -maxdepth 2 -type f -path "*/examples/sft/train_vla_sft.py" | head -n 1 || true)"
+          if [ -z "$candidate" ]; then
+            echo "ERROR: cannot find RLinf repo root under workspace: $(pwd)" >&2
+            ls -la >&2
+            find . -maxdepth 4 -type d -name rlinf -print >&2 || true
+            exit 1
+          fi
+          export RLINF_ROOT="$(cd "$(dirname "$candidate")/../.." && pwd)"
+        fi
+
+        cd "$RLINF_ROOT"
+        if [ "${DREAMZERO_PATH#/}" = "$DREAMZERO_PATH" ]; then
+          export DREAMZERO_ROOT="$RLINF_ROOT/$DREAMZERO_PATH"
+        else
+          export DREAMZERO_ROOT="$DREAMZERO_PATH"
+        fi
+        export DREAMZERO_PATH="$DREAMZERO_ROOT"
+        export WAN22_TEXT_ENCODER_PATH="$WAN22_CKPT_DIR/models_t5_umt5-xxl-enc-bf16.pth"
+        export WAN22_VAE_PATH="$WAN22_CKPT_DIR/Wan2.2_VAE.pth"
+        export IMAGE_ENCODER_PATH="$IMAGE_ENCODER_DIR/models_clip_open-clip-xlm-roberta-large-vit-huge-14.pth"
+
+        require_dir() {
+          if [ ! -d "$1" ]; then
+            echo "ERROR: missing directory for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_nonempty_dir() {
+          require_dir "$1" "$2"
+          if [ -z "$(ls -A "$1" 2>/dev/null)" ]; then
+            echo "ERROR: empty directory for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        require_file() {
+          if [ ! -f "$1" ]; then
+            echo "ERROR: missing file for $2: $1" >&2
+            exit 1
+          fi
+        }
+
+        if [ ! -d "$KINDER_ROOT/src/kinder" ]; then
+          for candidate in \
+            /data/nas_ray/home/robin_wang/kindergarden \
+            /home/robin_wang/kindergarden \
+            "$RLINF_ROOT/../kindergarden"; do
+            if [ -d "$candidate/src/kinder" ]; then
+              export KINDER_ROOT="$candidate"
+              break
+            fi
+          done
+        fi
+        if [ ! -d "$KINDER_DEMO_ROOT" ] && [ -d "$KINDER_ROOT/demos" ]; then
+          export KINDER_DEMO_ROOT="$KINDER_ROOT/demos"
+        fi
+
+        echo "RLINF_ROOT=$RLINF_ROOT"
+        echo "DREAMZERO_ROOT=$DREAMZERO_ROOT"
+        echo "RLINF_CONFIG_NAME=$RLINF_CONFIG_NAME"
+        echo "TRAIN_OUTPUT_ROOT=$TRAIN_OUTPUT_ROOT"
+        echo "CHECKPOINT_STEP=$CHECKPOINT_STEP"
+        echo "ACTOR_CKPT_DIR=$ACTOR_CKPT_DIR"
+        echo "MODEL_WEIGHTS_PATH=$MODEL_WEIGHTS_PATH"
+        echo "CONVERTED_WEIGHTS_PATH=$CONVERTED_WEIGHTS_PATH"
+        echo "DREAMZERO_METADATA_JSON=$DREAMZERO_METADATA_JSON"
+        echo "KINDER_ROOT=$KINDER_ROOT"
+        echo "KINDER_DEMO_ROOT=$KINDER_DEMO_ROOT"
+        echo "EVAL_PASSAGES=$EVAL_PASSAGES"
+        echo "EVAL_SEEDS=$EVAL_SEEDS"
+        echo "KINDER_DEMO_SELECTION=$KINDER_DEMO_SELECTION"
+        echo "MAX_ENV_STEPS=$MAX_ENV_STEPS"
+        echo "NUM_CONTEXT_FRAMES=$NUM_CONTEXT_FRAMES"
+        echo "NUM_INFERENCE_STEPS=$NUM_INFERENCE_STEPS"
+        echo "OUT_ROOT=$OUT_ROOT"
+        echo "OUT_DIR=$OUT_DIR"
+        echo "SAVE_PREDICTION_VIDEOS=$SAVE_PREDICTION_VIDEOS"
+        echo "PREDICTION_VIDEO_EVERY=$PREDICTION_VIDEO_EVERY"
+        echo "PREDICTION_VIDEO_DIR=$PREDICTION_VIDEO_DIR"
+
+        require_dir "$RLINF_ROOT/rlinf" RLINF_ROOT
+        require_dir "$DREAMZERO_ROOT/groot" "bundled DreamZero groot"
+        require_file "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_policy_rollout.py" "Motion2D policy rollout script"
+        require_file "$DREAMZERO_ROOT/configs/rlinf/$RLINF_CONFIG_NAME.yaml" "Motion2D DreamZero config"
+        require_file "$DREAMZERO_METADATA_JSON" "DreamZero KinDER metadata"
+        require_nonempty_dir "$WAN22_CKPT_DIR" WAN22_CKPT_DIR
+        require_file "$WAN22_TEXT_ENCODER_PATH" "Wan2.2 text encoder"
+        require_file "$WAN22_VAE_PATH" "Wan2.2 VAE"
+        require_file "$WAN22_CKPT_DIR/diffusion_pytorch_model.safetensors.index.json" "Wan2.2 DiT index"
+        require_file "$IMAGE_ENCODER_PATH" "Wan2.1 CLIP image encoder"
+        require_nonempty_dir "$TOKENIZER_DIR" TOKENIZER_DIR
+        require_nonempty_dir "$KINDER_ROOT" KINDER_ROOT
+        if ! ls "$FLASH_ATTN_WHEELHOUSE"/flash_attn*.whl >/dev/null 2>&1; then
+          echo "ERROR: flash-attn wheel not found in $FLASH_ATTN_WHEELHOUSE" >&2
+          exit 1
+        fi
+
+        if [ -z "${MODEL_WEIGHTS_PATH:-}" ]; then
+          if [ -z "${ACTOR_CKPT_DIR:-}" ]; then
+            export ACTOR_CKPT_DIR="$(find "$TRAIN_OUTPUT_ROOT" -type d -path "*/checkpoints/global_step_${CHECKPOINT_STEP}/actor" | sort | tail -n 1 || true)"
+          fi
+          if [ -z "$ACTOR_CKPT_DIR" ]; then
+            echo "ERROR: cannot find actor checkpoint under $TRAIN_OUTPUT_ROOT for global_step_${CHECKPOINT_STEP}" >&2
+            find "$TRAIN_OUTPUT_ROOT" -maxdepth 6 -type d -name actor -print >&2 || true
+            exit 1
+          fi
+          echo "Resolved ACTOR_CKPT_DIR=$ACTOR_CKPT_DIR"
+          if [ -f "$ACTOR_CKPT_DIR/model_state_dict/full_weights.pt" ]; then
+            export MODEL_WEIGHTS_PATH="$ACTOR_CKPT_DIR/model_state_dict/full_weights.pt"
+          elif [ -f "$ACTOR_CKPT_DIR/model.pt" ]; then
+            export MODEL_WEIGHTS_PATH="$ACTOR_CKPT_DIR/model.pt"
+          elif [ -d "$ACTOR_CKPT_DIR/dcp_checkpoint" ]; then
+            mkdir -p "$(dirname "$CONVERTED_WEIGHTS_PATH")"
+            if [ ! -f "$CONVERTED_WEIGHTS_PATH" ]; then
+              python "$RLINF_ROOT/rlinf/utils/ckpt_convertor/fsdp_convertor/convert_dcp_to_pt.py" \
+                --dcp_path "$ACTOR_CKPT_DIR/dcp_checkpoint" \
+                --output_path "$CONVERTED_WEIGHTS_PATH"
+            else
+              echo "Using existing converted DCP checkpoint: $CONVERTED_WEIGHTS_PATH"
+            fi
+            export MODEL_WEIGHTS_PATH="$CONVERTED_WEIGHTS_PATH"
+          else
+            echo "ERROR: no supported weights found under $ACTOR_CKPT_DIR" >&2
+            find "$ACTOR_CKPT_DIR" -maxdepth 3 -type f -print >&2 || true
+            exit 1
+          fi
+        fi
+        require_file "$MODEL_WEIGHTS_PATH" MODEL_WEIGHTS_PATH
+        echo "Using MODEL_WEIGHTS_PATH=$MODEL_WEIGHTS_PATH"
+
+        mkdir -p "$PIP_CACHE_DIR" "$OUT_ROOT" "$MPLCONFIGDIR"
+        export PYTHONPATH="$RLINF_ROOT:$DREAMZERO_ROOT:$KINDER_ROOT/src:${PYTHONPATH:-}"
+
+        python --version
+        nvidia-smi || true
+        python -m pip install -U pip
+        python -m pip install -e "$DREAMZERO_ROOT" --no-deps
+        python -m pip install -r "$DREAMZERO_ROOT/requirements-cluster-runtime.txt"
+        python "$DREAMZERO_ROOT/scripts/cluster/verify_cluster_runtime.py"
+        python -m pip install -e "$RLINF_ROOT" --no-deps
+        python -m pip install -r "$DREAMZERO_ROOT/requirements-rlinf-dreamzero-runtime.txt"
+        python -m pip install --no-index --no-deps --find-links "$FLASH_ATTN_WHEELHOUSE" flash-attn
+        python -m pip install -e "$KINDER_ROOT" --no-deps
+        python -m pip install "shapely>=2.1.2" "relational_structs>=0.0.1" "prpl_utils>=0.0.1" "tomsgeoms2d>=0.0.1"
+
+
+        python -c "import importlib; modules=(\"rlinf\", \"groot\", \"torch\", \"cv2\", \"imageio\", \"kinder\", \"hydra\"); [importlib.import_module(m) for m in modules]; print(\"DreamZero KinDER Motion2D policy eval runtime imports OK\")"
+
+        export KINDER_ENV_ID=""
+        export KINDER_EVAL_SEED=""
+        export KINDER_DEMO_PATH=""
+        export OUT_DIR="$OUT_ROOT"
+        export PREDICTION_VIDEO_DIR="$OUT_ROOT/prediction_videos"
+        mkdir -p "$OUT_DIR"
+
+        python "$DREAMZERO_ROOT/eval_utils/kinder_motion2d_policy_rollout.py" \
+          --eval-passages "$EVAL_PASSAGES" \
+          --eval-seeds "$EVAL_SEEDS" \
+          --save-composite-video
+      '
