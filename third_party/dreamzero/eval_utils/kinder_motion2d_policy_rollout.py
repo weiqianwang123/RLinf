@@ -66,16 +66,73 @@ def _attention_record_to_heatmap(
     image_height: int,
     image_width: int,
     temporal_mode: str = "current",
+    head_select: str = "mean",
+    head_index: int | None = None,
+    map_mode: str = "raw",
+    drop_top_left_patches: int = 0,
 ) -> np.ndarray | None:
+    head_vectors = _attention_record_to_head_vectors(record)
+    if head_vectors is None:
+        return None
+    if head_index is not None:
+        head_index = int(np.clip(head_index, 0, head_vectors.shape[0] - 1))
+        tensor = head_vectors[head_index]
+    elif head_select == "mean":
+        tensor = head_vectors.mean(dim=0)
+    elif head_select == "lowest_entropy":
+        probs = head_vectors / head_vectors.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+        entropy = -(probs.clamp_min(1e-12) * probs.clamp_min(1e-12).log()).sum(dim=-1)
+        tensor = head_vectors[int(torch.argmin(entropy).item())]
+    elif head_select == "max_peak":
+        tensor = head_vectors[int(torch.argmax(head_vectors.max(dim=-1).values).item())]
+    elif head_select == "best_non_sink":
+        # Without geometry this is only an approximation; the full best head
+        # selection is done in _attention_head_stats().
+        probs = head_vectors / head_vectors.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+        entropy = -(probs.clamp_min(1e-12) * probs.clamp_min(1e-12).log()).sum(dim=-1)
+        tensor = head_vectors[int(torch.argmin(entropy).item())]
+    else:
+        raise ValueError(f"Unknown attention head selection: {head_select}")
+    return _attention_vector_to_heatmap(
+        record,
+        tensor,
+        image_height,
+        image_width,
+        temporal_mode=temporal_mode,
+        map_mode=map_mode,
+        drop_top_left_patches=drop_top_left_patches,
+    )
+
+
+def _attention_record_to_head_vectors(record: dict[str, Any]) -> torch.Tensor | None:
     attn = record.get("attention")
     if attn is None:
         return None
-    if torch.is_tensor(attn):
-        tensor = attn.float()
-    else:
-        tensor = torch.as_tensor(attn, dtype=torch.float32)
-    while tensor.ndim > 1:
+    tensor = attn.float() if torch.is_tensor(attn) else torch.as_tensor(attn, dtype=torch.float32)
+    if tensor.ndim == 1:
+        return tensor.unsqueeze(0)
+    if tensor.ndim == 2:
+        # When ATTENTION_HEAD_AGG=none and action_mode is first/mean this is
+        # [num_heads, video_tokens]. With head aggregation it may be [action, video],
+        # but treating rows independently is still useful for diagnostics.
+        return tensor
+    if tensor.ndim == 3:
+        # [num_heads, action_tokens, video_tokens] -> mean over action tokens.
+        return tensor.mean(dim=1)
+    while tensor.ndim > 3:
         tensor = tensor.mean(dim=0)
+    return tensor.reshape(-1, tensor.shape[-1])
+
+
+def _attention_vector_to_heatmap(
+    record: dict[str, Any],
+    tensor: torch.Tensor,
+    image_height: int,
+    image_width: int,
+    temporal_mode: str = "current",
+    map_mode: str = "raw",
+    drop_top_left_patches: int = 0,
+) -> np.ndarray | None:
     frame_seqlen = int(record.get("frame_seqlen") or 0)
     if frame_seqlen <= 0:
         return None
@@ -86,6 +143,20 @@ def _attention_record_to_heatmap(
         return None
     patch_h, patch_w = _grid_for_frame(image_height, image_width, frame_seqlen)
     values = tensor[:usable].reshape(num_frames, patch_h, patch_w).numpy()
+    if drop_top_left_patches > 0:
+        n = min(drop_top_left_patches, patch_h, patch_w)
+        values[:, :n, :n] = 0.0
+    if map_mode == "sink_suppressed":
+        baseline = np.median(values, axis=(1, 2), keepdims=True)
+        values = np.maximum(values - baseline, 0.0)
+    elif map_mode == "zscore":
+        mean = values.mean(axis=(1, 2), keepdims=True)
+        std = values.std(axis=(1, 2), keepdims=True)
+        values = np.maximum((values - mean) / np.maximum(std, 1e-6), 0.0)
+    elif map_mode == "raw":
+        pass
+    else:
+        raise ValueError(f"Unknown attention map mode: {map_mode}")
     if temporal_mode == "last":
         grid = values[-1]
     elif temporal_mode == "mean":
@@ -360,6 +431,93 @@ def _attention_stats(
         "attention_entropy": entropy,
         "attention_centroid_distance_to_path": centroid_path_distance,
     }
+
+
+def _sink_mask(
+    image_height: int,
+    image_width: int,
+    patch_h: int,
+    patch_w: int,
+    drop_top_left_patches: int,
+) -> np.ndarray:
+    mask = np.zeros((image_height, image_width), dtype=bool)
+    n = max(1, min(drop_top_left_patches, patch_h, patch_w))
+    row_end = int(math.ceil(image_height * n / patch_h))
+    col_end = int(math.ceil(image_width * n / patch_w))
+    mask[:row_end, :col_end] = True
+    return mask
+
+
+def _attention_head_stats(
+    record: dict[str, Any] | None,
+    geometry: dict[str, Any],
+    image_height: int,
+    image_width: int,
+    temporal_mode: str,
+    sink_patches: int,
+    episode: str,
+    env_id: str,
+    seed: int,
+    step: int,
+) -> tuple[list[dict[str, Any]], int | None]:
+    if record is None:
+        return [], None
+    head_vectors = _attention_record_to_head_vectors(record)
+    if head_vectors is None:
+        return [], None
+    frame_seqlen = int(record.get("frame_seqlen") or 0)
+    if frame_seqlen <= 0:
+        return [], None
+    patch_h, patch_w = _grid_for_frame(image_height, image_width, frame_seqlen)
+    sink = _sink_mask(image_height, image_width, patch_h, patch_w, sink_patches)
+    rows: list[dict[str, Any]] = []
+    best_score = float("-inf")
+    best_head: int | None = None
+    for head_idx, vector in enumerate(head_vectors):
+        raw_heatmap = _attention_vector_to_heatmap(
+            record,
+            vector,
+            image_height,
+            image_width,
+            temporal_mode=temporal_mode,
+            map_mode="raw",
+            drop_top_left_patches=0,
+        )
+        if raw_heatmap is None:
+            continue
+        stats = _attention_stats(raw_heatmap, geometry)
+        if not stats:
+            continue
+        sink_mass = float(raw_heatmap[sink].sum())
+        region_mass = (
+            stats.get("goal_attention_mass", 0.0)
+            + stats.get("obstacle_attention_mass", 0.0)
+            + stats.get("free_corridor_attention_mass", 0.0)
+            + stats.get("robot_local_attention_mass", 0.0)
+        )
+        background = stats.get("background_attention_mass", 0.0)
+        entropy = stats.get("attention_entropy", 0.0)
+        max_entropy = math.log(max(2, raw_heatmap.size))
+        entropy_norm = entropy / max_entropy
+        score = region_mass - 1.5 * sink_mass - 0.5 * background - 0.1 * entropy_norm
+        row = {
+            "episode": episode,
+            "env_id": env_id,
+            "seed": seed,
+            "step": step,
+            "layer": record.get("layer"),
+            "denoise_index": record.get("denoise_index"),
+            "denoise_label": record.get("denoise_label"),
+            "head": head_idx,
+            "head_score": float(score),
+            "sink_attention_mass": sink_mass,
+            **stats,
+        }
+        rows.append(row)
+        if score > best_score:
+            best_score = score
+            best_head = head_idx
+    return rows, best_head
 
 
 def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -692,6 +850,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--attention-denoise-steps", default=os.getenv("ATTENTION_DENOISE_STEPS", "early,mid,final"))
     parser.add_argument("--attention-action-mode", choices=["first", "mean", "all"], default=os.getenv("ATTENTION_ACTION_MODE", "first"))
     parser.add_argument("--attention-head-agg", choices=["mean", "none"], default=os.getenv("ATTENTION_HEAD_AGG", "mean"))
+    parser.add_argument("--attention-head-select", choices=["mean", "lowest_entropy", "max_peak", "best_non_sink"], default=os.getenv("ATTENTION_HEAD_SELECT", "mean"))
+    parser.add_argument("--attention-map-mode", choices=["raw", "sink_suppressed", "zscore"], default=os.getenv("ATTENTION_MAP_MODE", "raw"))
+    parser.add_argument("--attention-drop-top-left-patches", type=int, default=int(os.getenv("ATTENTION_DROP_TOP_LEFT_PATCHES", "0")))
     parser.add_argument("--attention-temporal-mode", choices=["current", "last", "mean"], default=os.getenv("ATTENTION_TEMPORAL_MODE", "current"))
     parser.add_argument("--attention-intervention", choices=["none", "zero", "shuffle"], default=os.getenv("ATTENTION_INTERVENTION", "none"))
     return parser.parse_args()
@@ -878,6 +1039,9 @@ def _render_attention_grid(
             args.image_height,
             args.image_width,
             args.attention_temporal_mode,
+            head_select=args.attention_head_select,
+            map_mode=args.attention_map_mode,
+            drop_top_left_patches=args.attention_drop_top_left_patches,
         ) if record is not None else None
         cell = _overlay_heatmap(base_frame, heatmap)
         layer_cells.append(_put_label(cell, f"layer {layer}"))
@@ -890,6 +1054,9 @@ def _render_attention_grid(
             args.image_height,
             args.image_width,
             args.attention_temporal_mode,
+            head_select=args.attention_head_select,
+            map_mode=args.attention_map_mode,
+            drop_top_left_patches=args.attention_drop_top_left_patches,
         ) if record is not None else None
         cell = _overlay_heatmap(base_frame, heatmap)
         denoise_cells.append(_put_label(cell, f"denoise {label}"))
@@ -904,15 +1071,18 @@ def _run_intervention(
     env_obs: dict[str, Any],
     baseline_action: np.ndarray,
     heat_record: dict[str, Any] | None,
+    head_index: int | None = None,
 ) -> dict[str, float]:
     if args.attention_intervention == "none" or heat_record is None:
         return {}
-    attn = heat_record.get("attention")
-    if attn is None:
+    head_vectors = _attention_record_to_head_vectors(heat_record)
+    if head_vectors is None:
         return {}
-    values = attn.float() if torch.is_tensor(attn) else torch.as_tensor(attn, dtype=torch.float32)
-    while values.ndim > 1:
-        values = values.mean(dim=0)
+    if head_index is not None:
+        head_index = int(np.clip(head_index, 0, head_vectors.shape[0] - 1))
+        values = head_vectors[head_index]
+    else:
+        values = head_vectors.mean(dim=0)
     if values.numel() < 2:
         return {}
     k = max(1, int(values.numel() * 0.1))
@@ -944,6 +1114,8 @@ def _run_intervention(
         )
         delta = float(np.linalg.norm(np.asarray(pred_actions[0, 0]) - baseline_action))
         deltas[f"delta_action_{name}_attention"] = delta
+        if head_index is not None:
+            deltas["intervention_head"] = int(head_index)
     _configure_attention(model, args, collector=None, intervention=None)
     if hasattr(model, "action_head"):
         model.action_head.language = None
@@ -990,6 +1162,7 @@ def _run_episode(
     raw_actions: list[list[float]] = []
     actions: list[list[float]] = []
     attention_stats_rows: list[dict[str, Any]] = []
+    head_stats_rows: list[dict[str, Any]] = []
     raw_attention_records: list[dict[str, Any]] = []
     step_records: list[dict[str, Any]] = []
     terminated = False
@@ -1051,14 +1224,32 @@ def _run_episode(
             if hasattr(env, "action_space") and hasattr(env.action_space, "low"):
                 action = np.clip(action, env.action_space.low, env.action_space.high)
 
+            geometry = _extract_geometry(env, frame)
             selected_record = _choose_attention_record(step_attention_records, denoise_label="final")
+            step_head_stats, best_head = _attention_head_stats(
+                selected_record,
+                geometry,
+                args.image_height,
+                args.image_width,
+                args.attention_temporal_mode,
+                args.attention_drop_top_left_patches,
+                episode_name,
+                env_id,
+                eval_seed,
+                step,
+            )
+            head_stats_rows.extend(step_head_stats)
+            selected_head = best_head if args.attention_head_select == "best_non_sink" else None
             heatmap = _attention_record_to_heatmap(
                 selected_record,
                 args.image_height,
                 args.image_width,
                 args.attention_temporal_mode,
+                head_select=args.attention_head_select,
+                head_index=selected_head,
+                map_mode=args.attention_map_mode,
+                drop_top_left_patches=args.attention_drop_top_left_patches,
             ) if selected_record is not None else None
-            geometry = _extract_geometry(env, frame)
             stats = _attention_stats(heatmap, geometry)
             if stats:
                 stats.update(
@@ -1070,6 +1261,10 @@ def _run_episode(
                         "layer": selected_record.get("layer") if selected_record else None,
                         "denoise_index": selected_record.get("denoise_index") if selected_record else None,
                         "denoise_label": selected_record.get("denoise_label") if selected_record else None,
+                        "selected_head": selected_head,
+                        "attention_head_select": args.attention_head_select,
+                        "attention_map_mode": args.attention_map_mode,
+                        "attention_drop_top_left_patches": args.attention_drop_top_left_patches,
                     }
                 )
                 stats.update(
@@ -1079,6 +1274,7 @@ def _run_episode(
                         env_obs,
                         baseline_action=raw_action,
                         heat_record=selected_record,
+                        head_index=selected_head,
                     )
                 )
                 attention_stats_rows.append(stats)
@@ -1122,6 +1318,19 @@ def _run_episode(
                     "raw_action": raw_action.astype(float).tolist(),
                     "action": action.astype(float).tolist(),
                     "geometry": _geometry_summary(geometry),
+                    "selected_attention_head": selected_head,
+                    "selected_attention_head_stats": (
+                        next(
+                            (
+                                row
+                                for row in step_head_stats
+                                if row.get("head") == selected_head
+                            ),
+                            None,
+                        )
+                        if selected_head is not None
+                        else None
+                    ),
                     "attention_records": _safe_attention_for_json(step_attention_records),
                 }
             )
@@ -1153,6 +1362,7 @@ def _run_episode(
     by_denoise_path = None
     raw_attention_path = None
     attention_stats_path = None
+    head_stats_path = None
     if args.attention_debug:
         if attention_frames:
             attention_video_path = out_dir / "trajectory_with_attention.mp4"
@@ -1170,6 +1380,8 @@ def _run_episode(
         torch.save(raw_attention_records, raw_attention_path)
         attention_stats_path = out_dir / "attention_stats.csv"
         _write_csv(attention_stats_path, attention_stats_rows)
+        head_stats_path = out_dir / "head_stats.csv"
+        _write_csv(head_stats_path, head_stats_rows)
 
     manifest = {
         "demo_path": str(spec.get("demo_path")) if spec.get("demo_path") is not None else None,
@@ -1187,6 +1399,7 @@ def _run_episode(
         "attention_by_denoising_step_video": str(by_denoise_path) if by_denoise_path else None,
         "raw_attention": str(raw_attention_path) if raw_attention_path else None,
         "attention_stats": str(attention_stats_path) if attention_stats_path else None,
+        "head_stats": str(head_stats_path) if head_stats_path else None,
         "num_frames": len(frames),
         "num_steps": len(actions),
         "terminated": bool(terminated),
@@ -1204,6 +1417,9 @@ def _run_episode(
         "selected_attention_denoise_indices": selected_denoise,
         "attention_action_mode": args.attention_action_mode,
         "attention_head_agg": args.attention_head_agg,
+        "attention_head_select": args.attention_head_select,
+        "attention_map_mode": args.attention_map_mode,
+        "attention_drop_top_left_patches": args.attention_drop_top_left_patches,
         "attention_temporal_mode": args.attention_temporal_mode,
         "attention_intervention": args.attention_intervention,
         "save_prediction_videos": bool(args.save_prediction_videos),
